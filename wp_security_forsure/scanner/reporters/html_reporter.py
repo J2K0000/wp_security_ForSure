@@ -5,29 +5,36 @@ Structure orientée client :
   2. Synthèse / bilan (verdict + compteurs + risques majeurs)
   3. Vulnérabilités détectées, groupées par sévérité, avec IMPACT métier
   4. Contrôles conformes & observations (repliés, en bas)
+
+Exposition aux bots opportunistes (impact.opportunistic_exposure) : en tête,
+juste après le verdict, dès qu'un signal existe. Langue : clé ``lang`` de la
+configuration (anglais par défaut).
 """
 
 import html
 from datetime import datetime, timezone
+
+from wp_security_forsure import __version__
 from . import BaseReporter
-from .guidance import (RECOMMENDATIONS_SUBTITLE, RECOMMENDATIONS_TITLE,
-                       audit_limits_block, incident_block,
-                       recommendations_block)
-from .impact import exposure_surface, narrative, harvest_example
-from ..access_tiers import AUTHORIZED_WARNING, access_level
-from ..status import (ERROR_LABEL, audit_is_complete, error_results,
+from .guidance import (audit_limits_block, incident_block,
+                       recommendations_block, text as guidance_text)
+from .impact import (exposure_surface, harvest_example, narrative,
+                     opportunistic_exposure)
+from ..access_tiers import access_level, authorized_warning
+from ..status import (audit_is_complete, error_label, error_results,
                       incomplete_label, ok_results, skip_label,
                       skipped_results)
 from ..vulndb import freshness
+from ...i18n import normalize_lang, t
 
 
 _SEV_ORDER = ["CRITICAL", "HIGH", "MEDIUM", "LOW"]
-_SEV_LABEL = {
-    "CRITICAL": "Critiques", "HIGH": "Élevées",
-    "MEDIUM": "Moyennes", "LOW": "Faibles",
-}
-_SEV_FR = {"CRITICAL": "Critique", "HIGH": "Élevée", "MEDIUM": "Moyenne",
-           "LOW": "Faible", "INFO": "Info"}
+
+
+def _esc(text) -> str:
+    """Libellé de l'interface placé dans un nœud texte (pas un attribut) :
+    échappé sans les guillemets, pour garder « d'accès » lisible."""
+    return html.escape(str(text), quote=False)
 
 # Icônes inline (style Lucide : stroke currentColor, viewBox 24×24), jamais d'emoji.
 _ICON = {
@@ -46,9 +53,16 @@ def _svg(name, cls="ic"):
     return f'<svg class="{cls}" viewBox="0 0 24 24">{_ICON.get(name, "")}</svg>'
 
 
-def _sev_pill(sev):
+def _sev_name(sev, lang):
+    try:
+        return t(f"sev.{sev}", lang)
+    except KeyError:
+        return sev
+
+
+def _sev_pill(sev, lang=None):
     return (f'<span class="pill {sev}"><span class="dot"></span>'
-            f'<span>{_SEV_FR.get(sev, sev)}</span></span>')
+            f'<span>{html.escape(_sev_name(sev, lang))}</span></span>')
 
 
 def _chip(key, label):
@@ -64,22 +78,37 @@ def _sec(icon, eyebrow, title):
 
 # Traduction « langage clair » des classes d'accès pour le verdict dirigeant.
 _CLASS_PLAIN = {
-    "controle": "la prise de contrôle complète du site (accès administrateur)",
-    "secrets": "des identifiants et secrets techniques (accès base de données)",
-    "pii": "des données personnelles de vos utilisateurs (emails, comptes)",
-    "prive": "des contenus privés ou un accès à votre infrastructure",
-    "recon": "des informations techniques facilitant une attaque ciblée",
+    "fr": {
+        "controle": "la prise de contrôle complète du site (accès administrateur)",
+        "secrets": "des identifiants et secrets techniques (accès base de données)",
+        "pii": "des données personnelles de vos utilisateurs (emails, comptes)",
+        "prive": "des contenus privés ou un accès à votre infrastructure",
+        "recon": "des informations techniques facilitant une attaque ciblée",
+    },
+    "en": {
+        "controle": "full takeover of the site (administrator access)",
+        "secrets": "technical credentials and secrets (database access)",
+        "pii": "your users' personal data (emails, accounts)",
+        "prive": "private content or access to your infrastructure",
+        "recon": "technical information that eases a targeted attack",
+    },
 }
 
 
-def _join_fr(items):
-    """Énumération française : « a, b et c »."""
+def _join(items, lang=None):
+    """Énumération : « a, b et c » (fr) ou « a, b and c » (en)."""
     items = [i for i in items if i]
     if not items:
         return ""
     if len(items) == 1:
         return items[0]
-    return ", ".join(items[:-1]) + " et " + items[-1]
+    word = " et " if normalize_lang(lang) == "fr" else " and "
+    return ", ".join(items[:-1]) + word + items[-1]
+
+
+def _join_fr(items):
+    """Énumération française : « a, b et c » (compatibilité)."""
+    return _join(items, "fr")
 
 
 # ── Rattachement à la taxonomie CWE (référentiel de menaces WordPress) ───────
@@ -87,42 +116,55 @@ _CWE_MAP = [
     (("user enumeration", "user list", "énumération", "author=", "application password",
       "cors", "access-control-allow-origin", "bypass", "rest endpoint", "permission_callback",
       "sans authentification", "without authentication"),
-     "CWE-284, Contrôle d'accès défaillant"),
-    (("xss", "cross-site scripting", "réfléchi", "reflected"), "CWE-79, Cross-Site Scripting"),
-    (("sql", "injection sql"), "CWE-89, Injection SQL"),
-    (("upload", "put method", "http put"), "CWE-434, Téléversement de fichier dangereux"),
-    (("object injection", "unserialize", "désérialis"), "CWE-502, Désérialisation non sécurisée"),
-    (("nonce", "csrf"), "CWE-352, Cross-Site Request Forgery"),
+     {"fr": "CWE-284, Contrôle d'accès défaillant",
+      "en": "CWE-284, Improper access control"}),
+    (("xss", "cross-site scripting", "réfléchi", "reflected"),
+     {"fr": "CWE-79, Cross-Site Scripting", "en": "CWE-79, Cross-Site Scripting"}),
+    (("sql", "injection sql"), {"fr": "CWE-89, Injection SQL", "en": "CWE-89, SQL injection"}),
+    (("upload", "put method", "http put"),
+     {"fr": "CWE-434, Téléversement de fichier dangereux",
+      "en": "CWE-434, Unrestricted upload of dangerous file"}),
+    (("object injection", "unserialize", "désérialis"),
+     {"fr": "CWE-502, Désérialisation non sécurisée",
+      "en": "CWE-502, Deserialization of untrusted data"}),
+    (("nonce", "csrf"),
+     {"fr": "CWE-352, Cross-Site Request Forgery", "en": "CWE-352, Cross-Site Request Forgery"}),
     (("webshell", "backdoor", "malware", "parrot", "balada", "socgholish", "skimmer",
       "cloaking", "seo spam", "suspicious", "malicious"),
-     "Malware / compromission (post-intrusion)"),
+     {"fr": "Malware / compromission (post-intrusion)",
+      "en": "Malware / compromise (post-intrusion)"}),
     (("hsts", "clickjacking", "x-frame", "frame-ancestors", "x-content-type", "csp",
       "content-security-policy", "security header"),
-     "CWE-693, Défaut de mécanisme de protection"),
+     {"fr": "CWE-693, Défaut de mécanisme de protection",
+      "en": "CWE-693, Protection mechanism failure"}),
     (("tls 1.0", "tls 1.1", "cipher", "certificate", "certificat", "mixed content"),
-     "CWE-326/327, Chiffrement faible/obsolète"),
+     {"fr": "CWE-326/327, Chiffrement faible/obsolète",
+      "en": "CWE-326/327, Weak or broken encryption"}),
     (("exposed", "exposé", "wp-config", "dump", ".env", "directory listing", "disclosure",
       "divulgation", "phpmyadmin", "adminer"),
-     "CWE-200, Exposition d'informations sensibles"),
+     {"fr": "CWE-200, Exposition d'informations sensibles",
+      "en": "CWE-200, Exposure of sensitive information"}),
     (("xml-rpc", "xmlrpc", "pingback", "multicall"),
-     "CWE-799/406, Abus de fonction / contrôle de fréquence"),
+     {"fr": "CWE-799/406, Abus de fonction / contrôle de fréquence",
+      "en": "CWE-799/406, Function abuse / improper rate control"}),
 ]
 
 
-def _cwe(message: str) -> str:
+def _cwe(message: str, lang=None) -> str:
     m = (message or "").lower()
-    for keys, label in _CWE_MAP:
+    code = normalize_lang(lang)
+    for keys, labels in _CWE_MAP:
         if any(k in m for k in keys):
-            return label
+            return labels.get(code, labels["en"])
     return ""
 
 
 HTML_TEMPLATE = """<!DOCTYPE html>
-<html lang="fr">
+<html lang="{lang}">
 <head>
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0">
-<title>Rapport d'audit de sécurité WordPress : {target} · wp_security_ForSure</title>
+<title>{page_title} · wp_security_ForSure</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
 <link href="https://fonts.googleapis.com/css2?family=IBM+Plex+Sans:wght@500;600;700&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
@@ -289,6 +331,10 @@ HTML_TEMPLATE = """<!DOCTYPE html>
   .card ul.plain {{ margin:8px 0 0 18px; }}
   .card ul.plain li {{ margin:5px 0; }}
   .card code {{ font-family:ui-monospace,Menlo,Consolas,monospace; font-size:.86em; }}
+  .card.bots {{ border-left:4px solid #7c3aed; }}
+  .card.bots h3 {{ font-size:1rem; margin:14px 0 2px; }}
+  .card.bots .vec-desc {{ color:var(--ink-500); font-size:.86rem; }}
+  .card.bots ul.prio li .src {{ font-size:.74rem; color:var(--ink-400); }}
 
   footer {{ max-width:960px; margin:0 auto; padding:26px 20px 34px; color:var(--ink-400);
             font-size:.8rem; border-top:1px solid var(--ink-200); margin-top:24px; }}
@@ -309,17 +355,18 @@ HTML_TEMPLATE = """<!DOCTYPE html>
       <span class="mark"><svg class="ic" viewBox="0 0 24 24"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/><path d="m9 12 2 2 4-4"/></svg></span>
       <div>
         <div class="name">wp_security_ForSure</div>
-        <div class="sub">Rapport d'audit de sécurité WordPress</div>
+        <div class="sub">{subtitle}</div>
       </div>
     </div>
     <div class="meta">
-      <div><strong>Cible</strong> · {target}</div>
-      <div>{date} · wp_security_ForSure v0.1.0</div>
+      <div><strong>{target_label}</strong> · {target}</div>
+      <div>{date} · wp_security_ForSure v{version}</div>
     </div>
   </div>
 </header>
 <div class="container">
 {verdict_html}
+{bots_html}
 {incident_html}
 {surface_html}
 {vulns_html}
@@ -328,17 +375,16 @@ HTML_TEMPLATE = """<!DOCTYPE html>
 {conformes_html}
 </div>
 <footer>
-  <p>Généré par wp_security_ForSure, audit de sécurité WordPress passif et en lecture seule.
-     « À vérifier » = détection heuristique nécessitant une validation manuelle.</p>
+  <p>{footer}</p>
 </footer>
 </body>
 </html>"""
 
 
-def _incident_card(block: dict) -> str:
+def _incident_card(block: dict, lang=None) -> str:
     """Carte de réponse à incident : indices, étapes ordonnées, avertissement."""
     indicators = "".join(
-        f"<li>{_sev_pill(i['severity'])} {html.escape(str(i['message']))} "
+        f"<li>{_sev_pill(i['severity'], lang)} {html.escape(str(i['message']))} "
         f"<span class='src'>({html.escape(str(i['check']))})</span></li>"
         for i in block["indicators"][:8])
     steps = "".join(f"<li>{html.escape(s)}</li>" for s in block["steps"])
@@ -349,18 +395,38 @@ def _incident_card(block: dict) -> str:
             f"<p><strong>{html.escape(block['warning'])}</strong></p></div>")
 
 
-def _guidance_annex(incident: dict, incident_card: str) -> str:
+def _opportunistic_card(block: dict, lang=None) -> str:
+    """Carte « exposition aux bots opportunistes » : signaux par vecteur."""
+    out = f"<div class='card bots'><p><strong>{_esc(block['lead'])}</strong></p>"
+    verify = _esc(t("report.to_verify", lang))
+    for vector in block["vectors"]:
+        items = "".join(
+            f"<li>{_sev_pill(sig['severity'], lang)}<span>"
+            + (f"<span class='to-verify'>{verify}</span> "
+               if sig["confidence"] != "confirmed" else "")
+            + f"{_esc(str(sig['message']))} "
+            f"<span class='src'>({_esc(str(sig['check']))})</span></span></li>"
+            for sig in vector["signals"][:8])
+        out += (f"<h3>{_esc(vector['label'])} · {len(vector['signals'])}</h3>"
+                f"<p class='vec-desc'>{_esc(vector['description'])}</p>"
+                f"<ul class='prio'>{items}</ul>")
+    return out + "</div>"
+
+
+def _guidance_annex(incident: dict, incident_card: str, lang=None) -> str:
     """Annexes communes : recommandations permanentes, réponse à incident quand elle
     n'est pas en tête, « Ce que cet audit ne peut pas voir »."""
     recs = "".join(
         f"<div class='card'><p><strong>{html.escape(r['title'])}</strong></p>"
-        f"<p>{html.escape(r['text'])}</p></div>" for r in recommendations_block())
-    out = _sec("shield", RECOMMENDATIONS_TITLE, RECOMMENDATIONS_SUBTITLE) + recs
+        f"<p>{html.escape(r['text'])}</p></div>" for r in recommendations_block(lang))
+    annex = _esc(t("html.annex", lang))
+    out = _sec("shield", html.escape(guidance_text("recommendations_title", lang)),
+               html.escape(guidance_text("recommendations_subtitle", lang))) + recs
     if not incident["highlighted"]:
-        out += _sec("alert", "Annexe", html.escape(incident["title"])) + incident_card
-    limits = audit_limits_block()
+        out += _sec("alert", annex, html.escape(incident["title"])) + incident_card
+    limits = audit_limits_block(lang)
     items = "".join(f"<li>{html.escape(i)}</li>" for i in limits["items"])
-    out += (_sec("clipboard", "Annexe", html.escape(limits["title"]))
+    out += (_sec("clipboard", annex, html.escape(limits["title"]))
             + f"<div class='card'><p>{html.escape(limits['lead'])}</p>"
             f"<ul class='plain'>{items}</ul></div>")
     return out
@@ -375,6 +441,7 @@ class HTMLReporter(BaseReporter):
                 if f["severity"] == sev and f.get("confidence", "confirmed") == "confirmed"]
 
     def generate(self) -> str:
+        lang = self.lang
         # ── Classement des findings ──
         # Un contrôle en erreur (exception, cible injoignable) n'est jamais
         # « conforme » : il est listé à part et rend l'audit incomplet.
@@ -401,123 +468,102 @@ class HTMLReporter(BaseReporter):
 
         crit_conf = self._confirmed("CRITICAL")
         high_conf = self._confirmed("HIGH")
+        annex = _esc(t("html.annex", lang))
 
         # ── Fraîcheur des données de vulnérabilités (annexe) ──
-        ds = freshness.from_results(self.results)
+        ds = freshness.from_results(self.results, lang)
         sources_html = (
-            "<p><strong>Données de vulnérabilités :</strong> "
+            f"<p><strong>{_esc(t('html.method_sources', lang))}</strong> "
             f"CVE {html.escape(ds['cve']['label'])}. "
             f"{html.escape(ds['epss']['label'])}. "
             f"{html.escape(ds['kev']['label'])}.</p>")
 
         # ── Annexe : méthodologie & périmètre (repoussée après les constats) ──
         methodo_html = f"""
-  {_sec("clipboard", "Annexe", "Méthodologie & périmètre")}
+  {_sec("clipboard", annex, _esc(t("html.method_title", lang)))}
   <div class="card">
-    <p><strong>Cible auditée :</strong> {html.escape(str(self.target))}</p>
-    <p><strong>Périmètre :</strong> {len(self.results)} familles de contrôles -
-       empreinte (plugins/thèmes/core), vulnérabilités connues (CVE), configuration
-       serveur & en-têtes HTTP, exposition de fichiers, REST API / XML-RPC,
-       authentification, TLS/SSL, cache et scripts tiers.</p>
-    <p><strong>Mode :</strong> audit <em>passif et en lecture seule</em> : aucune
-       écriture ni modification de la cible.</p>
-    <p><strong>Niveau d'accès :</strong> {html.escape(access['label'])}</p>
+    <p><strong>{_esc(t("html.method_target", lang))}</strong> {html.escape(str(self.target))}</p>
+    <p>{t("html.method_scope", lang, count=len(self.results))}</p>
+    <p>{t("html.method_mode", lang)}</p>
+    <p><strong>{_esc(t("html.method_access", lang))}</strong> {html.escape(access['label'])}</p>
     {sources_html}
-    <p><strong>Lecture :</strong> chaque constat porte une <strong>sévérité</strong>
-       (Critique → Basse), un <strong>impact métier</strong> et, le cas échéant, sa
-       catégorie <strong>CWE</strong> (taxonomie standard des failles). La mention
-       <span class="to-verify">à vérifier</span> signale une détection heuristique
-       à confirmer manuellement (par opposition à un constat déterministe).</p>
-    <p><strong>Périmètre &amp; limites :</strong> cet audit est <em>externe</em>
-       (boîte noire, sans accès au serveur). Il détecte l'exposition, les
-       vulnérabilités connues (CVE) et les signes de compromission observables du
-       dehors. Il ne remplace pas un contrôle d'<strong>intégrité des fichiers</strong>
-       côté serveur (WP-CLI : <code>wp core verify-checksums</code>,
-       <code>wp plugin verify-checksums</code>), indispensable car les malwares
-       récents s'injectent dans des fichiers légitimes. Les deux approches sont
-       complémentaires.</p>
+    <p>{t("html.method_reading", lang)}</p>
+    <p>{t("html.method_limits", lang)}</p>
   </div>"""
 
         # ── Surface calculée tôt : elle alimente le verdict en langage clair ──
-        surface = exposure_surface(done)
+        surface = exposure_surface(done, lang)
 
         # ── 1) Verdict pour le dirigeant (langage clair, en ouverture) ──
         if crit_conf:
-            level, vclass, vicon = "Critique", "crit", "alert"
+            level, vclass, vicon = t("html.level_critical", lang), "crit", "alert"
         elif high_conf:
-            level, vclass, vicon = "Élevé", "high", "alert"
+            level, vclass, vicon = t("html.level_high", lang), "high", "alert"
         elif sev_counts.get("MEDIUM"):
-            level, vclass, vicon = "Modéré", "med", "alert"
+            level, vclass, vicon = t("html.level_moderate", lang), "med", "alert"
         elif incomplete:
             # Jamais le verdict le plus favorable sur un audit incomplet.
-            level, vclass, vicon = "Non établi (audit incomplet)", "incomplete", "alert"
+            level, vclass, vicon = t("html.level_unknown", lang), "incomplete", "alert"
         else:
-            level, vclass, vicon = "Maîtrisé", "ok", "check"
+            level, vclass, vicon = t("html.level_ok", lang), "ok", "check"
 
         # Ce que ça signifie concrètement, dérivé des accès PROUVÉS (surface).
+        plain = _CLASS_PLAIN.get(normalize_lang(lang), _CLASS_PLAIN["en"])
         present = [b["key"] for b in surface]
         if present:
-            meaning = ("Concrètement, un attaquant pourrait accéder à "
-                       + _join_fr([_CLASS_PLAIN[k] for k in present if k in _CLASS_PLAIN])
-                       + ".")
+            meaning = t("html.meaning", lang,
+                        what=_join([plain[k] for k in present if k in plain], lang))
         else:
-            meaning = ("Aucun accès attaquant n'a pu être prouvé sur le périmètre "
-                       "externe (des points à confirmer figurent plus bas).")
+            meaning = t("html.meaning_none", lang)
 
         if crit_conf:
-            lead = (f"{len(crit_conf)} faille(s) critique(s) confirmée(s), "
-                    f"exploitable(s) à distance sans identifiants. {meaning} "
-                    "La correction est ciblée et rapide, aucune refonte nécessaire.")
+            lead = t("html.lead_crit", lang, count=len(crit_conf), meaning=meaning)
         elif high_conf:
-            lead = (f"{len(high_conf)} constat(s) de gravité élevée confirmé(s). "
-                    f"{meaning} À corriger rapidement, sans urgence de rupture.")
+            lead = t("html.lead_high", lang, count=len(high_conf), meaning=meaning)
         elif sev_counts.get("MEDIUM"):
-            lead = ("Aucune faille critique. Des durcissements sont recommandés pour "
-                    f"réduire la surface d'attaque. {meaning}")
+            lead = t("html.lead_medium", lang, meaning=meaning)
         elif incomplete:
-            lead = ("Aucun constat sur les contrôles réalisés, mais l'audit est "
-                    "incomplet : l'absence de constat ne prouve pas l'absence de "
-                    "faille. Relancer l'audit une fois la cause des erreurs corrigée.")
+            lead = t("html.lead_incomplete", lang)
         else:
-            lead = f"Aucun problème majeur détecté sur le périmètre externe. {meaning}"
+            lead = t("html.lead_ok", lang, meaning=meaning)
         if incomplete and (crit_conf or high_conf or sev_counts.get("MEDIUM")):
-            lead += (" Audit incomplet : d'autres failles peuvent exister sur les "
-                     "contrôles non réalisés.")
+            lead += t("html.lead_incomplete_tail", lang)
 
         errors_html = ""
         if incomplete:
+            err_label = html.escape(error_label(lang))
             err_items = "".join(
-                f"<li><strong>{html.escape(str(r.title))}</strong> : {ERROR_LABEL}"
+                f"<li><strong>{html.escape(str(r.title))}</strong> : {err_label}"
                 + (" : " + html.escape(str(r.findings[0].get("message", "")))
                    if r.findings else "")
                 + "</li>"
                 for r in errors)
             errors_html = (
                 "<div class='card errors'><p><strong>"
-                + html.escape(incomplete_label(self.results)) + "</strong></p>"
+                + html.escape(incomplete_label(self.results, lang)) + "</strong></p>"
                 + (f"<ul>{err_items}</ul>" if err_items else "") + "</div>")
 
         skipped_html = ""
         if skipped:
             items = "".join(
                 f"<li><strong>{html.escape(str(r.title))}</strong> : "
-                f"{html.escape(skip_label(r))}</li>" for r in skipped)
+                f"{html.escape(skip_label(r, lang))}</li>" for r in skipped)
             skipped_html = (
-                f"<div class='card'><p><strong>{len(skipped)} contrôle(s) non "
-                "réalisé(s), ni échec ni conformité :</strong></p>"
-                f"<ul>{items}</ul></div>")
+                "<div class='card'><p><strong>"
+                + _esc(t("html.skipped_card", lang, count=len(skipped)))
+                + f"</strong></p><ul>{items}</ul></div>")
         authorized_html = (
-            f"<div class='card errors'><p><strong>{html.escape(AUTHORIZED_WARNING)}"
+            f"<div class='card errors'><p><strong>{html.escape(authorized_warning(lang))}"
             "</strong></p></div>" if access["authorized"] else "")
         errors_stat = (f'<div class="stat"><div class="number">{len(errors)}</div>'
-                       '<div class="label">Non réalisés (erreur)</div></div>'
+                       f'<div class="label">{_esc(t("html.stat_errors", lang))}</div></div>'
                        if errors else "")
         top = (crit_conf + high_conf)[:8]
         top_html = ""
         if top:
             items, seen = "", set()
             for title, check_name, f in top:
-                n = narrative(check_name, f.get("message", ""), f)
+                n = narrative(check_name, f.get("message", ""), f, lang)
                 # Langage clair : impact métier (donnée exposée → conséquence),
                 # pas le message technique brut (réservé à la section Constats).
                 # Dédup par message métier : deux constats de même impact ne
@@ -526,44 +572,58 @@ class HTMLReporter(BaseReporter):
                 if key in seen:
                     continue
                 seen.add(key)
-                items += (f"<li>{_sev_pill(f['severity'])}<span>"
+                items += (f"<li>{_sev_pill(f['severity'], lang)}<span>"
                           f"<strong>{html.escape(n['data'])}</strong>, "
                           f"{html.escape(n['enables'])}</span></li>")
-            top_html = ("<div class='card'><p><strong>À traiter en priorité :</strong>"
-                        f"</p><ul class='prio'>{items}</ul></div>")
+            top_html = (f"<div class='card'><p><strong>{_esc(t('html.priority', lang))}"
+                        f"</strong></p><ul class='prio'>{items}</ul></div>")
+
+        def stat(cls, value, label_key):
+            return (f'<div class="stat"><div class="number {cls}">{value}</div>'
+                    f'<div class="label">{_esc(t(label_key, lang))}</div></div>')
 
         verdict_html = f"""
-  {_sec("gauge", "Pour le dirigeant", "Verdict")}
+  {_sec("gauge", _esc(t("html.for_exec", lang)), _esc(t("html.verdict", lang)))}
   {authorized_html}
-  <div class="verdict {vclass}">{_svg(vicon)}<div><div class="level">Niveau de risque : {level}</div><p>{lead}</p></div></div>
+  <div class="verdict {vclass}">{_svg(vicon)}<div><div class="level">{_esc(t("html.risk_level", lang, level=level))}</div><p>{html.escape(lead)}</p></div></div>
   <div class="summary">
-    <div class="stat"><div class="number critical">{sev_counts['CRITICAL']}</div><div class="label">Critiques</div></div>
-    <div class="stat"><div class="number high">{sev_counts['HIGH']}</div><div class="label">Élevées</div></div>
-    <div class="stat"><div class="number medium">{sev_counts['MEDIUM']}</div><div class="label">Moyennes</div></div>
-    <div class="stat"><div class="number low">{sev_counts['LOW']}</div><div class="label">Faibles</div></div>
-    <div class="stat"><div class="number" style="color:var(--brand-600)">{len(conformes)}</div><div class="label">Contrôles OK</div></div>
+    {stat("critical", sev_counts['CRITICAL'], "sevs.CRITICAL")}
+    {stat("high", sev_counts['HIGH'], "sevs.HIGH")}
+    {stat("medium", sev_counts['MEDIUM'], "sevs.MEDIUM")}
+    {stat("low", sev_counts['LOW'], "sevs.LOW")}
+    <div class="stat"><div class="number" style="color:var(--brand-600)">{len(conformes)}</div><div class="label">{_esc(t("html.stat_ok", lang))}</div></div>
     {errors_stat}
   </div>
   {errors_html}
   {skipped_html}
   {top_html}"""
 
+        # ── 1 bis) Exposition aux bots opportunistes (dès qu'un signal existe) ──
+        bots = opportunistic_exposure(self.results, lang)
+        bots_html = ""
+        if bots["exposed"]:
+            bots_html = (_sec("target", _esc(t("html.bots_eyebrow", lang)),
+                              html.escape(bots["title"]))
+                         + _opportunistic_card(bots, lang))
+
         # ── 2) Surface d'exposition (accès PROUVÉS, groupés par classe) ──
+        attacker_view = _esc(t("html.attacker_view", lang))
         if surface:
             blocks = ""
             for b in surface:
                 items = ""
                 for check_name, f in b["findings"]:
-                    n = narrative(check_name, f.get("message", ""), f)
+                    n = narrative(check_name, f.get("message", ""), f, lang)
                     # Exemple concret : « récolte » de données réservée aux classes
                     # qui exposent vraiment des données (pii/secrets) ; sinon c'est
                     # une preuve. Rien pour la reconnaissance (versions/namespaces).
                     ex = (harvest_example(f.get("evidence", ""))
                           if b["key"] != "recon" else None)
                     if ex:
-                        ex_label = ("Ce qu'un attaquant récolte"
-                                    if b["key"] in ("pii", "secrets") else "Extrait réel")
-                        ex_html = (f"<div class='ex'><b>{ex_label} :</b> "
+                        ex_label = (t("html.harvest", lang)
+                                    if b["key"] in ("pii", "secrets")
+                                    else t("html.excerpt", lang))
+                        ex_html = (f"<div class='ex'><b>{html.escape(ex_label)} :</b> "
                                    f"<code>{html.escape(ex)}</code></div>")
                     else:
                         ex_html = ""
@@ -578,104 +638,101 @@ class HTMLReporter(BaseReporter):
                     f"<div class='cls'>{_chip(b['key'], b['label'])}</div>"
                     f"<div class='blurb'>{html.escape(b['blurb'])}</div>{items}")
             surface_html = (
-                _sec("target", "Vue attaquant",
-                     "Surface d'exposition, ce qu'un attaquant peut atteindre")
-                + "<div class='card'><p>Accès <strong>prouvés</strong> (constats "
-                "confirmés), classés du plus grave au moindre. Les détections "
-                "heuristiques « à vérifier » ne figurent pas ici.</p></div>"
+                _sec("target", attacker_view, _esc(t("html.surface_title", lang)))
+                + f"<div class='card'><p>{t('html.surface_intro', lang)}</p></div>"
                 f"<div class='surface'>{blocks}</div>")
         else:
             surface_html = (
-                _sec("target", "Vue attaquant", "Surface d'exposition")
-                + "<div class='card'><p>Aucun accès attaquant <strong>prouvé</strong> "
-                "n'a été obtenu sur le périmètre externe (aucun constat confirmé de "
-                "sévérité non-INFO).</p>"
-                "<p style='margin-top:9px'>Pour situer l'enjeu : sur un site vulnérable, "
-                "un attaquant récolterait typiquement la liste des comptes et les emails "
-                "du personnel, les identifiants de la base de données (fichier de "
-                "configuration exposé) ou le contenu des sauvegardes. "
-                "<strong>Sur votre site, aucun de ces accès n'a pu être obtenu</strong>, "
-                "voir néanmoins les points d'attention et détections à vérifier plus "
-                "bas.</p>"
-                + ("<p style='margin-top:9px'><strong>Audit incomplet :</strong> des "
-                   "contrôles n'ont pas pu être réalisés ; ce constat ne vaut que pour "
-                   "les contrôles effectués.</p>" if incomplete else "")
+                _sec("target", attacker_view, _esc(t("html.surface_title_short", lang)))
+                + f"<div class='card'><p>{t('html.surface_none', lang)}</p>"
+                f"<p style='margin-top:9px'>{t('html.surface_context', lang)}</p>"
+                + (f"<p style='margin-top:9px'>{t('html.surface_incomplete', lang)}</p>"
+                   if incomplete else "")
                 + "</div>")
 
         # ── 3) Vulnérabilités détectées (par sévérité) ──
-        vulns_html = _sec("shield", "Constats", "Vulnérabilités & points d'attention")
+        vulns_html = _sec("shield", _esc(t("html.findings_eyebrow", lang)),
+                          _esc(t("html.findings_title", lang)))
         if not issues and incomplete:
-            vulns_html += ("<div class='card'>Aucune vulnérabilité détectée sur les "
-                           "contrôles réalisés (audit incomplet).</div>")
+            vulns_html += f"<div class='card'>{_esc(t('html.no_vuln_incomplete', lang))}</div>"
         elif not issues:
-            vulns_html += ("<div class='card'>Aucune vulnérabilité détectée, "
-                           "seuls des contrôles conformes et des observations.</div>")
+            vulns_html += f"<div class='card'>{_esc(t('html.no_vuln', lang))}</div>"
         else:
             by_sev = {s: [] for s in _SEV_ORDER}
             for title, check_name, f in issues:
                 by_sev[f["severity"]].append((title, check_name, f))
+            verify_label = _esc(t("report.to_verify", lang))
             for sev in _SEV_ORDER:
                 group = by_sev[sev]
                 if not group:
                     continue
                 vulns_html += (f'\n  <h3 style="margin:22px 0 9px;color:var(--ink-700);'
-                               f'font-size:1rem">{_SEV_LABEL[sev]} · {len(group)}</h3>')
+                               f'font-size:1rem">{_esc(t("sevs." + sev, lang))} · {len(group)}</h3>')
                 for title, check_name, f in group:
                     conf = f.get("confidence", "confirmed")
-                    verify = ("<span class='to-verify'>à vérifier</span>"
+                    verify = (f"<span class='to-verify'>{verify_label}</span>"
                               if conf != "confirmed" else "")
                     msg = html.escape(str(f.get("message", "")))
-                    n = narrative(check_name, f.get("message", ""), f)
+                    n = narrative(check_name, f.get("message", ""), f, lang)
                     cls_badge = _chip(n["classe"], n["label"])
-                    cwe = _cwe(f.get("message", ""))
+                    cwe = _cwe(f.get("message", ""), lang)
                     evidence = html.escape(str(f.get("evidence", "")))[:400]
                     url = html.escape(str(f.get("url", "")))
                     vulns_html += f"""
   <div class="finding {sev}">
     <div class="top">
-      {_sev_pill(sev)}
+      {_sev_pill(sev, lang)}
       {cls_badge}
       {verify}
       {"<span class='cwe'>" + html.escape(cwe) + "</span>" if cwe else ""}
       <span class="src">- {html.escape(str(title))}</span>
     </div>
     <div class="msg">{msg}</div>
-    <div class="narr"><b>{_svg("unlock")} Donnée / accès :</b> {html.escape(n['data'])}<br>
-      <b>{_svg("arrow")} Chemin d'attaque :</b> {html.escape(n['path'])}<br>
-      <b>{_svg("alert")} Permet ensuite :</b> {html.escape(n['enables'])}</div>
-    {"<div class='evidence-label'>" + _svg("clipboard") + " Preuve technique</div><div class='evidence'>" + evidence + "</div>" if evidence else ""}
+    <div class="narr"><b>{_svg("unlock")} {_esc(t("html.data_access", lang))}</b> {html.escape(n['data'])}<br>
+      <b>{_svg("arrow")} {_esc(t("html.attack_path", lang))}</b> {html.escape(n['path'])}<br>
+      <b>{_svg("alert")} {_esc(t("html.enables", lang))}</b> {html.escape(n['enables'])}</div>
+    {"<div class='evidence-label'>" + _svg("clipboard") + " " + _esc(t("html.evidence", lang)) + "</div><div class='evidence'>" + evidence + "</div>" if evidence else ""}
     {"<div class='src'>" + url + "</div>" if url else ""}
   </div>"""
 
         # ── 4) Contrôles conformes & observations (repliés) ──
         _check = _svg("check")
         conformes_items = "".join(
-            f"<li>{_check} {html.escape(str(t))}</li>" for t in conformes)
+            f"<li>{_check} {html.escape(str(t_))}</li>" for t_ in conformes)
         info_items = ""
         for title, f in info_findings[:40]:
             info_items += (f"<li>{html.escape(str(title))}, "
                            f"{html.escape(str(f.get('message','')))}</li>")
         conformes_html = f"""
-  {_sec("check", "Contrôles OK", "Contrôles conformes & observations")}
+  {_sec("check", _esc(t("html.ok_eyebrow", lang)), _esc(t("html.ok_title", lang)))}
   <details class="conformes">
-    <summary>{len(conformes)} contrôle(s) sans anomalie + {len(info_findings)} observation(s), cliquer pour dérouler</summary>
-    <p style="margin-top:8px"><strong>Contrôles conformes</strong> (aucun problème détecté) :</p>
+    <summary>{_esc(t("html.ok_summary", lang, ok=len(conformes), info=len(info_findings)))}</summary>
+    <p style="margin-top:8px">{t("html.ok_list", lang)}</p>
     <ul>{conformes_items or '<li>-</li>'}</ul>
-    <p style="margin-top:8px"><strong>Observations informatives</strong> :</p>
+    <p style="margin-top:8px">{t("html.info_list", lang)}</p>
     <ul>{info_items or '<li>-</li>'}</ul>
   </details>"""
 
         # ── Textes de conduite communs (reporters/guidance.py) ──
-        incident = incident_block(self.results)
-        incident_card = _incident_card(incident)
-        incident_html = (_sec("alert", "Urgence", html.escape(incident["title"]))
+        incident = incident_block(self.results, lang)
+        incident_card = _incident_card(incident, lang)
+        incident_html = (_sec("alert", _esc(t("html.urgent", lang)),
+                              html.escape(incident["title"]))
                          + incident_card) if incident["highlighted"] else ""
-        guidance_html = _guidance_annex(incident, incident_card)
+        guidance_html = _guidance_annex(incident, incident_card, lang)
 
+        target = html.escape(str(self.target))
         return HTML_TEMPLATE.format(
-            target=html.escape(str(self.target)),
+            lang=normalize_lang(lang),
+            page_title=_esc(t("html.title", lang, target=str(self.target))),
+            subtitle=_esc(t("html.subtitle", lang)),
+            target_label=_esc(t("html.target", lang)),
+            footer=_esc(t("html.footer", lang)),
+            version=html.escape(__version__),
+            target=target,
             date=datetime.now(timezone.utc).strftime("%Y-%m-%d %H:%M UTC"),
             verdict_html=verdict_html,
+            bots_html=bots_html,
             surface_html=surface_html,
             vulns_html=vulns_html,
             methodo_html=methodo_html,

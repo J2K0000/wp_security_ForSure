@@ -29,6 +29,8 @@ from dataclasses import dataclass
 from typing import Callable, Dict, Iterable, List, Optional, Set, Tuple
 from urllib.parse import parse_qsl, unquote, urljoin, urlsplit
 
+from ..i18n import lang_from_config, t as _t
+
 TIER_HOME = 0
 TIER_PUBLIC = 1
 TIER_UNLINKED = 2
@@ -360,24 +362,15 @@ def add_references(store: Dict, urls: Iterable[str], target: str, tier: int,
             store[key] = level
 
 
-# ── Libellés communs aux rapports ────────────────────────────────────────
+# ── Libellés communs aux rapports (scanner/../i18n.py) ─────────────────────
 
-SKIPPED_LABEL = ("Non réalisé : nécessite --authorized (recherche de chemins "
-                 "non liés)")
+# Valeurs par défaut (anglais) ; access_level(config) suit la clé ``lang``.
+SKIPPED_LABEL = _t("status.skipped")
+AUTHORIZED_WARNING = _t("access.authorized_warning")
 
-AUTHORIZED_WARNING = (
-    "Mode --authorized actif : réservé à l'audit d'un site dont le propriétaire "
-    "a donné son autorisation écrite. La recherche de chemins non liés (niveau "
-    "2) est activée ; le scanner reste en lecture seule.")
 
-_LEVEL_LABELS = {
-    False: ("Niveaux 0 et 1 : page d'accueil, ressources qu'elle référence et "
-            "points d'entrée publics standard de WordPress. Recherche de "
-            "chemins non liés non réalisée (niveau 2, option --authorized)."),
-    True: ("Niveaux 0, 1 et 2 (--authorized) : en plus des points d'entrée "
-           "publics, recherche de chemins non liés, en lecture seule, sur "
-           "autorisation écrite du propriétaire du site."),
-}
+def authorized_warning(lang=None) -> str:
+    return _t("access.authorized_warning", lang)
 
 
 def is_authorized(config: Optional[dict]) -> bool:
@@ -385,10 +378,13 @@ def is_authorized(config: Optional[dict]) -> bool:
 
 
 def access_level(config: Optional[dict]) -> dict:
-    """Niveau d'accès d'un audit, pour les rapports."""
+    """Niveau d'accès d'un audit, pour les rapports (libellé dans la langue
+    de la clé ``lang`` de la configuration)."""
     authorized = is_authorized(config)
+    lang = lang_from_config(config)
     return {
         "authorized": authorized,
         "max_tier": TIER_UNLINKED if authorized else TIER_PUBLIC,
-        "label": _LEVEL_LABELS[authorized],
+        "label": _t("access.level_authorized" if authorized
+                    else "access.level_default", lang),
     }

@@ -174,8 +174,8 @@ class _NeverRuns(BaseCheck):
 def _engine(monkeypatch):
     monkeypatch.setitem(engine_mod.CHECK_REGISTRY, "probe_a", _BlockedAtFirstRequest)
     monkeypatch.setitem(engine_mod.CHECK_REGISTRY, "probe_b", _NeverRuns)
-    return engine_mod.ScanEngine(T, {"timeout": 5, "authorized": False},
-                                 ["probe_a", "probe_b"])
+    return engine_mod.ScanEngine(T, {"timeout": 5, "authorized": False,
+                                     "lang": "fr"}, ["probe_a", "probe_b"])
 
 
 @responses.activate
@@ -187,7 +187,9 @@ def test_engine_stops_after_block_and_reports_incomplete(monkeypatch):
     assert by_name["probe_a"].status == STATUS_ERROR
     assert "Audit interrompu" in by_name["probe_a"].findings[0]["message"]
     assert by_name["probe_b"].status == STATUS_SKIPPED
-    assert "audit interrompu" in by_name["probe_b"].skip_reason
+    from wp_security_forsure.scanner.status import skip_label
+    assert "audit interrompu" in skip_label(by_name["probe_b"], "fr")
+    assert "audit stopped" in skip_label(by_name["probe_b"], "en")
     assert not audit_is_complete(results)
     assert exit_code_for(results) == 3
     assert len(responses.calls) == 2

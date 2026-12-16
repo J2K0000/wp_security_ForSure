@@ -1,5 +1,6 @@
 # wp_security_ForSure : configuration
 timeout: 30           # Timeout HTTP par défaut (secondes)
+lang: en              # Langue des rapports et de l'interface : en (défaut) ou fr (option --lang)
 # User-Agent : vide = valeur par défaut identifiable, avec l'URL du projet
 # (wp_security_forsure.USER_AGENT). Ne pas usurper un navigateur ou un robot.
 # Exceptions, limitées et documentées : les profils de visite (visit_profiles)

@@ -28,6 +28,11 @@ du client passif (méthode, SSRF, niveaux d'accès, budget). Ce que cite une
 variante n'est jamais noté comme référencé, sauf les pages internes visitées
 et les fichiers .js et .css (lus par le check client_injection).
 
+Le HTML des pages internes vues par le profil de visite directe (repli : clic
+depuis Google) est partagé dans ``context["visited_pages"]`` (liste de
+couples (url, html)) : le check fingerprint y relève les extensions et thèmes
+qui ne chargent leurs ressources que sur ces pages, sans requête de plus.
+
 Limites : sans JavaScript, les conditions évaluées dans le navigateur
 (localStorage, détection d'automatisation) ne sont pas vues : voir la passe
 de rendu (--render). Le cloaking qui vérifie l'adresse IP de Googlebot et le
@@ -149,6 +154,9 @@ _GATES = {
     "googlebot": ("MEDIUM", "servi seulement à l'agent Googlebot"),
 }
 _SEV_RANK = {"CRITICAL": 0, "HIGH": 1, "MEDIUM": 2, "LOW": 3, "INFO": 4}
+# Profils dont le HTML est conservé pour l'inventaire (fingerprint), par ordre
+# de préférence : visite directe, puis clic depuis Google.
+HTML_PROFILES = ("direct_a", "victim_google")
 _DOWNGRADE = {"CRITICAL": "HIGH", "HIGH": "MEDIUM", "MEDIUM": "LOW", "LOW": "LOW"}
 _STATIC_RE = re.compile(r"\.(?:m?js|css)$", re.I)
 
@@ -161,6 +169,7 @@ class Variant:
     final_url: str = ""
     features: PageFeatures = field(default_factory=PageFeatures)
     items: Set[Item] = field(default_factory=set)
+    html: str = ""   # corps HTML, conservé pour HTML_PROFILES seulement
 
     @property
     def ok(self) -> bool:
@@ -352,6 +361,8 @@ class VisitProfilesCheck(BaseCheck):
             location = urljoin(variant.final_url, location)
         content_type = (resp.headers.get("Content-Type") or "").lower()
         body = resp.text if ("html" in content_type or not content_type) else ""
+        if profile.id in HTML_PROFILES and resp.status_code == 200:
+            variant.html = body or ""
         variant.features = parse_page(body or "", variant.final_url)
         variant.items = variant_items(variant.features, variant.status, location,
                                       self.target)
@@ -458,7 +469,19 @@ class VisitProfilesCheck(BaseCheck):
             confidence="confirmed")
 
     def _store(self, pages, tool) -> None:
-        """Variantes partagées avec client_injection et browser_render."""
+        """Variantes partagées avec client_injection et browser_render ; HTML
+        des pages internes partagé avec fingerprint (``visited_pages``)."""
+        home = self.target.rstrip("/") + "/"
+        visited = []
+        for url, variants in pages.items():
+            if url == home:
+                continue   # l'accueil est relu par fingerprint lui-même
+            for pid in HTML_PROFILES:
+                v = variants.get(pid)
+                if v is not None and v.ok and v.html:
+                    visited.append((url, v.html))
+                    break
+        self.context["visited_pages"] = visited
         self.context["visit_profiles"] = {
             "pages": {url: {pid: v.features for pid, v in variants.items() if v.ok}
                       for url, variants in pages.items()},

@@ -53,14 +53,19 @@ def test_render_is_skipped_without_the_option_with_its_own_label():
     by_name = {r.check_name: r for r in results}
     render = by_name["browser_render"]
     assert st.get_status(render) == st.STATUS_SKIPPED
-    assert st.skip_label(render) == browser_render.SKIP_REASON
-    data = json.loads(JSONReporter(results, TARGET, {}).generate())
+    assert st.skip_label(render) == browser_render.SKIP_REASON["en"]
+    assert st.skip_label(render, "fr") == browser_render.SKIP_REASON["fr"]
+    fr = {"lang": "fr"}
+    data = json.loads(JSONReporter(results, TARGET, fr).generate())
     entry = [r for r in data["results"] if r["check_name"] == "browser_render"][0]
     assert entry["status_label"].startswith("Non réalisé : nécessite --render")
     buf = io.StringIO()
-    TerminalReporter(results, TARGET, {}).generate(stream=buf)
+    TerminalReporter(results, TARGET, fr).generate(stream=buf)
     assert "nécessite --render" in " ".join(buf.getvalue().split())
-    assert "nécessite --render" in HTMLReporter(results, TARGET, {}).generate()
+    assert "nécessite --render" in HTMLReporter(results, TARGET, fr).generate()
+    data_en = json.loads(JSONReporter(results, TARGET, {}).generate())
+    entry = [r for r in data_en["results"] if r["check_name"] == "browser_render"][0]
+    assert entry["status_label"].startswith("Not performed: requires --render")
 
 
 def test_render_without_playwright_or_sandbox_is_an_error_not_a_pass(monkeypatch):
@@ -122,13 +127,17 @@ def test_direct_call_without_render_never_starts_chromium(monkeypatch):
     chk = make_check(browser_render.BrowserRenderCheck)
     result = chk.run()
     assert [f["severity"] for f in result.findings] == ["INFO"]
-    assert result.findings[0]["message"] == browser_render.SKIP_REASON
+    assert result.findings[0]["message"] == browser_render.SKIP_REASON["en"]
 
 
 def test_audit_limits_name_what_profiles_cannot_trigger():
     from wp_security_forsure.scanner.reporters.guidance import audit_limits_block
-    text = " ".join(audit_limits_block()["items"])
+    text = " ".join(audit_limits_block("fr")["items"])
     assert "adresse IP de Googlebot" in text
     assert "ciblage par pays" in text
     assert "--render" in text
+    text_en = " ".join(audit_limits_block()["items"])
+    assert "Googlebot's IP address" in text_en
+    assert "targeting by country" in text_en
+    assert "--render" in text_en
 

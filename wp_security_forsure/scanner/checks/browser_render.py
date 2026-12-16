@@ -17,6 +17,7 @@ from __future__ import annotations
 
 from typing import List
 
+from ...i18n import lang_from_config, pick, t
 from ..render import RenderProfile, Renderer, analyze, summary
 from .base import BaseCheck, CheckResult
 from .visit_profiles import CHROME_ANDROID_UA, CHROME_DESKTOP_UA, PROFILE_LABELS
@@ -26,8 +27,8 @@ RENDER_PROFILES = (
     RenderProfile("mobile_google", CHROME_ANDROID_UA, mobile=True),
     RenderProfile("logged_in", CHROME_DESKTOP_UA, logged_in_cookie=True),
 )
-SKIP_REASON = ("Non réalisé : nécessite --render (passe de rendu Chromium, "
-               "facultative)")
+# Raison du statut « skipped » (bilingue, voir status.skip_label).
+SKIP_REASON = {lang: t("status.skipped_render", lang) for lang in ("en", "fr")}
 
 
 class BrowserRenderCheck(BaseCheck):
@@ -61,7 +62,8 @@ class BrowserRenderCheck(BaseCheck):
             # Garde-fou en plus du moteur (qui ne lance pas ce check sans
             # --render) : un appel direct ne démarre jamais Chromium.
             self._result.add_finding(
-                message=SKIP_REASON, severity="INFO",
+                message=pick(SKIP_REASON, lang_from_config(self.config)),
+                severity="INFO",
                 evidence="Chromium n'a pas été lancé.", url=self.target,
                 confidence="confirmed")
             return self._result

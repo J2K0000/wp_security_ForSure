@@ -1,4 +1,4 @@
-"""Extensions fermées, abandonnées ou d'outillage de maintenance (SEC-16).
+"""Extensions et thèmes fermés, abandonnés ou d'outillage de maintenance (SEC-16).
 
 Pour chaque extension de l'inventaire (check ``fingerprint``) :
   - outillage de maintenance en production (maintenance_tools.py), sans
@@ -13,8 +13,17 @@ Pour chaque extension de l'inventaire (check ``fingerprint``) :
                                         mesure), un constat INFO les liste ;
       réponse inexploitable          -> INFO « non vérifié ».
 
+Pour chaque thème de l'inventaire, fiche du répertoire des thèmes (API 1.2
+``theme_information``, même cache, même seuil) :
+      fermé (si l'API le signale)    -> HIGH ;
+      dernière mise à jour > 2 ans   -> MEDIUM « probablement abandonné » ;
+      absent du répertoire           -> INFO explicite : l'API répond de la
+                                        même façon pour un thème retiré
+                                        (suspendu) et pour un thème premium,
+                                        enfant ou sur mesure ; à vérifier.
+
 Niveau d'accès 0 : aucune requête vers la cible ; seul api.wordpress.org est
-contacté, avec le seul slug de l'extension.
+contacté, avec le seul slug de l'extension ou du thème.
 """
 import time
 from datetime import datetime, timezone
@@ -47,12 +56,21 @@ def _day(ts: Optional[int]) -> Optional[str]:
     return datetime.fromtimestamp(int(ts), timezone.utc).date().isoformat()
 
 
+REMEDIATION_THEME_CLOSED = ("remplacer le thème par un thème maintenu, puis "
+                            "supprimer ses fichiers (un thème inactif reste "
+                            "exploitable tant qu'il est sur le serveur)")
+REMEDIATION_THEME_ABANDONED = ("vérifier l'activité de l'auteur ; à défaut, "
+                               "migrer vers un thème maintenu et supprimer "
+                               "l'ancien du serveur")
+
+
 class PluginStatusCheck(BaseCheck):
     name = "plugin_status"
-    title = "Extensions fermées, abandonnées ou d'outillage (wordpress.org)"
-    description = ("Signale les extensions détectées fermées sur wordpress.org, "
-                   "sans mise à jour depuis plus de 2 ans, ou relevant de "
-                   "l'outillage de maintenance à retirer de la production.")
+    title = "Extensions et thèmes fermés, abandonnés ou d'outillage (wordpress.org)"
+    description = ("Signale les extensions et thèmes détectés fermés sur "
+                   "wordpress.org ou sans mise à jour depuis plus de 2 ans, "
+                   "les thèmes absents du répertoire et l'outillage de "
+                   "maintenance à retirer de la production.")
     severity = "HIGH"
     access_tier = 0  # aucune requête vers la cible : api.wordpress.org seulement
     priority = 1
@@ -76,7 +94,8 @@ class PluginStatusCheck(BaseCheck):
                                       timezone.utc).date()
 
     def run(self) -> CheckResult:
-        plugins = ((self.context or {}).get("inventory") or {}).get("plugins") or []
+        inventory = (self.context or {}).get("inventory") or {}
+        plugins = inventory.get("plugins") or []
         seen, absent, unknown = set(), [], []
         for comp in plugins:
             slug = str(comp.get("slug") or "").strip().lower()
@@ -105,6 +124,7 @@ class PluginStatusCheck(BaseCheck):
                           "conclusion. Leur suivi de sécurité dépend de leur "
                           "éditeur."),
                 url=self.target, confidence="potential")
+        unknown += self._check_themes(inventory.get("themes") or [])
         if unknown:
             self._result.add_finding(
                 message=("Statut wordpress.org non vérifié (réseau indisponible "
@@ -115,6 +135,108 @@ class PluginStatusCheck(BaseCheck):
                           "constat ne prouve rien pour ces extensions."),
                 url=self.target, confidence="potential")
         return self._result
+
+    # ── Thèmes ───────────────────────────────────────────────────────────
+
+    def _check_themes(self, themes) -> List[str]:
+        """Statut wordpress.org de chaque thème ; renvoie les slugs « non
+        vérifiés » (préfixés « thème ») pour le constat commun."""
+        seen, absent, unknown = set(), [], []
+        for comp in themes:
+            slug = str(comp.get("slug") or "").strip().lower()
+            if not slug or slug in seen:
+                continue
+            seen.add(slug)
+            if not wporg.valid_slug(slug):
+                continue  # pas un slug du répertoire : jamais transmis
+            record = self._directory().theme(slug)
+            if record.state == wporg.CLOSED:
+                self._theme_closed(slug, comp, record)
+            elif record.state == wporg.ACTIVE:
+                self._theme_maybe_abandoned(slug, comp, record)
+            elif record.state == wporg.ABSENT:
+                absent.append(slug)
+            else:
+                unknown.append(f"thème {slug}")
+        if absent:
+            self._theme_absent(absent)
+        return unknown
+
+    def _theme_absent(self, slugs: List[str]) -> None:
+        labels = [f"{s} (thème enfant probable)" if s.endswith("-child") else s
+                  for s in slugs]
+        self._result.add_finding(
+            message=("Thèmes absents du répertoire wordpress.org : retirés "
+                     "(suspendus) ou premium, enfants, développés sur mesure ; "
+                     f"suivi de sécurité à vérifier ({', '.join(labels)})"),
+            severity="INFO",
+            evidence=("api.wordpress.org (themes/info/1.2) répond « Theme not "
+                      "found » : l'API ne distingue pas un thème retiré du "
+                      "répertoire d'un thème qui n'y a jamais été publié. "
+                      "Vérifier l'origine de chaque thème : un thème retiré ne "
+                      "reçoit plus de correctif, un thème premium ou sur mesure "
+                      "dépend de son éditeur."),
+            url=self.target, confidence="potential")
+
+    def _theme_data_note(self, record) -> str:
+        note = (f"\nDonnées : api.wordpress.org (themes/info/1.2), lues le "
+                f"{_day(record.fetched_at) or '?'}")
+        if record.stale:
+            note += " (cache périmé : réseau indisponible)"
+        return note
+
+    def _theme_closed(self, slug: str, comp: dict, record) -> None:
+        when = record.closed_date or "date inconnue"
+        motif = record.reason_text or "non précisé"
+        self._result.add_finding(
+            message=(f"Thème {slug} : fermé sur wordpress.org le {when} "
+                     f"(motif : {motif}) : plus aucune mise à jour possible, le "
+                     "remplacer puis supprimer ses fichiers"),
+            severity="HIGH",
+            evidence=(f"Thème : {record.name} ({slug})\nFermé le : {when}\n"
+                      f"Motif : {motif}" + self._theme_data_note(record)
+                      + f"\nRemédiation : {REMEDIATION_THEME_CLOSED}"),
+            url=wporg.theme_page_url(slug),
+            confidence="potential" if record.stale else "confirmed",
+            access_class="recon",
+            impact={
+                "data": f"Thème {slug} fermé sur wordpress.org",
+                "path": "Thème installé qui ne recevra plus aucun correctif",
+                "enables": ("Toute faille découverte reste exploitable sans "
+                            "correctif possible."),
+            })
+
+    def _theme_maybe_abandoned(self, slug: str, comp: dict, record) -> None:
+        updated = record.last_updated
+        if updated is None:
+            return
+        age = (self._today() - updated).days
+        if age <= ABANDONED_AFTER_DAYS:
+            return
+        self._result.add_finding(
+            message=(f"Thème {slug} : probablement abandonné, dernière mise à "
+                     f"jour sur wordpress.org le {updated.isoformat()} (plus de "
+                     f"{ABANDONED_LABEL}, seuil choisi par l'outil)"),
+            severity="MEDIUM",
+            evidence=(f"Thème : {record.name} ({slug})\n"
+                      f"Dernière mise à jour : {updated.isoformat()} "
+                      f"(il y a {age} jours)\n"
+                      f"Version publiée : {record.version or '?'} ; version "
+                      f"détectée : {comp.get('version') or '?'}\n"
+                      f"Seuil : {ABANDONED_LABEL} sans mise à jour "
+                      f"({ABANDONED_AFTER_DAYS} jours), choix de "
+                      "wp_security_ForSure et non règle de wordpress.org"
+                      + self._theme_data_note(record)
+                      + f"\nRemédiation : {REMEDIATION_THEME_ABANDONED}"),
+            url=wporg.theme_page_url(slug),
+            confidence="potential",
+            access_class="recon",
+            impact={
+                "data": f"Thème {slug} sans mise à jour depuis {age} jours",
+                "path": "Thème installé dont l'auteur ne publie plus rien",
+                "enables": ("Une faille découverte risque de ne jamais être "
+                            "corrigée."),
+            })
 
     # ── Confiance et preuves ─────────────────────────────────────────────
 

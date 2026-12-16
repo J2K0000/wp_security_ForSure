@@ -31,18 +31,26 @@ def _infected():
         "Hidden iframe injection detected, possible malware delivery vector")]
 
 
-def _terminal(results):
+# Les formulations vérifiées ici sont françaises : rapports en français
+# (``lang="fr"``) ; l'anglais par défaut est couvert par tests/test_i18n.py.
+FR = {"lang": "fr"}
+STEPS_FR = guidance.text("incident_steps", "fr")
+WARNING_FR = guidance.text("incident_warning", "fr")
+LIMITS_FR = guidance.text("audit_limits", "fr")
+
+
+def _terminal(results, config=FR):
     buf = io.StringIO()
-    text = TerminalReporter(results, TARGET, {}).generate(stream=buf)
+    text = TerminalReporter(results, TARGET, config).generate(stream=buf)
     return " ".join(text.split())
 
 
-def _json(results):
-    return json.loads(JSONReporter(results, TARGET, {}).generate())
+def _json(results, config=FR):
+    return json.loads(JSONReporter(results, TARGET, config).generate())
 
 
-def _html(results):
-    return HTMLReporter(results, TARGET, {}).generate()
+def _html(results, config=FR):
+    return HTMLReporter(results, TARGET, config).generate()
 
 
 # ── Déclencheur ──────────────────────────────────────────────────────────
@@ -88,8 +96,9 @@ def test_error_or_skipped_checks_do_not_trigger():
 # ── Contenu ──────────────────────────────────────────────────────────────
 
 def test_incident_steps_in_required_order():
-    steps = guidance.INCIDENT_STEPS
+    steps = STEPS_FR
     assert len(steps) == 7
+    assert len(guidance.INCIDENT_STEPS) == 7   # anglais, même ordre
     keys = ["hors ligne", "Changer tous les accès", "sauvegarde antérieure",
             "Mettre à jour le cœur", "intégrité côté serveur", "Remettre",
             "réexamen dans Google Search Console"]
@@ -104,12 +113,14 @@ def test_incident_steps_in_required_order():
         assert needle in steps[4], needle
     assert "supprimer ceux qui ne servent pas" in steps[3]
     assert "ne pas se contenter de supprimer le fichier suspect" in \
-        guidance.INCIDENT_WARNING.lower()
-    assert "plusieurs emplacements" in guidance.INCIDENT_WARNING
+        WARNING_FR.lower()
+    assert "plusieurs emplacements" in WARNING_FR
+    assert "several locations" in guidance.INCIDENT_WARNING
 
 
 def test_audit_limits_items():
-    text = " ".join(guidance.AUDIT_LIMITS)
+    text = " ".join(LIMITS_FR)
+    assert len(guidance.AUDIT_LIMITS) == len(LIMITS_FR)
     for needle in ("functions.php", "mu-plugins", "drop-ins", "base de données",
                    "tâches planifiées", "Referer", "JavaScript",
                    "versions masquées", "authentification", "sauvegardes",
@@ -133,26 +144,29 @@ def test_json_incident_block_highlighted_with_malware():
     data = _json(_infected())
     block = data["incident_response"]
     assert block["highlighted"] is True
-    assert block["placement"] == "en_tete"
-    assert block["steps"] == list(guidance.INCIDENT_STEPS)
-    assert block["warning"] == guidance.INCIDENT_WARNING
+    assert block["placement"] == "top"
+    assert block["steps"] == list(STEPS_FR)
+    assert block["warning"] == WARNING_FR
     assert block["indicators"][0]["check"] == "malware_detection"
 
 
 def test_json_incident_block_in_annex_without_indicator():
     block = _json(_clean())["incident_response"]
     assert block["highlighted"] is False
-    assert block["placement"] == "annexe"
+    assert block["placement"] == "annex"
     assert block["title"] == "En cas de compromission"
     assert block["indicators"] == []
-    assert block["steps"] == list(guidance.INCIDENT_STEPS)
+    assert block["steps"] == list(STEPS_FR)
+    block_en = _json(_clean(), {})["incident_response"]
+    assert block_en["title"] == "If the site is compromised"
+    assert block_en["steps"] == list(guidance.INCIDENT_STEPS)
 
 
 def test_json_limits_and_2fa_always_present():
     for results in (_clean(), _infected(), []):
         data = _json(results)
         assert data["audit_limits"]["title"] == "Ce que cet audit ne peut pas voir"
-        assert data["audit_limits"]["items"] == list(guidance.AUDIT_LIMITS)
+        assert data["audit_limits"]["items"] == list(LIMITS_FR)
         ids = [r["id"] for r in data["recommendations"]]
         assert "2fa_admins" in ids
 
@@ -164,7 +178,7 @@ def test_html_incident_highlighted_before_findings_with_malware():
     assert "Réponse à incident" in out
     # Juste après le verdict, avant la vue attaquant et les constats.
     assert out.index("Pour le dirigeant") < out.index("Réponse à incident") \
-        < out.index("Vue attaquant") < out.index("Vulnérabilités & points")
+        < out.index("Vue attaquant") < out.index("Vulnérabilités &amp; points")
     assert "En cas de compromission" not in out
     assert "wp core verify-checksums" in out
 
@@ -212,8 +226,10 @@ def test_terminal_limits_and_2fa_present():
 def test_active_attacks_limit_and_owner_checks_in_every_report():
     """La limite principale (attaques actives non rejouées) et ce que le
     propriétaire doit vérifier lui-même figurent dans les trois rapports."""
-    assert guidance.AUDIT_LIMITS[0].startswith("Les attaques actives ne sont pas rejouées")
+    assert LIMITS_FR[0].startswith("Les attaques actives ne sont pas rejouées")
+    assert guidance.AUDIT_LIMITS[0].startswith("Active attacks are not replayed")
     ids = [r["id"] for r in guidance.recommendations_block()]
+    assert ids == [r["id"] for r in guidance.recommendations_block("fr")]
     assert ids == ["2fa_admins", "login_limits", "remove_unused", "server_side"]
     for results in (_clean(), _infected()):
         term = " ".join(_terminal(results).split())

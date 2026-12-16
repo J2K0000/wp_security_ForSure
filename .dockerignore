@@ -1,0 +1,32 @@
+# Only pyproject.toml, README.md, LICENSE, NOTICE and the package are needed.
+.git
+.github
+.gitignore
+.gitattributes
+.gitleaks.toml
+.dockerignore
+Dockerfile
+docs
+research
+tests
+reports
+**/__pycache__
+**/*.py[cod]
+*.egg-info
+build
+dist
+.venv
+venv
+.pytest_cache
+.ruff_cache
+.mypy_cache
+.vscode
+.idea
+.DS_Store
+Thumbs.db
+# Secrets and local settings never enter the build context.
+.env
+.env.*
+config.local.yaml
+*.sqlite
+wp_security_forsure/data

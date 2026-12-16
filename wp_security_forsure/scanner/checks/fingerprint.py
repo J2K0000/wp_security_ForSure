@@ -1,4 +1,11 @@
-"""Empreinte : énumère plugins/thèmes/core installés (passif + confirmation)."""
+"""Empreinte : énumère plugins/thèmes/core installés (passif + confirmation).
+
+Sources passives, sans requête de plus : l'accueil, et le HTML des pages
+internes déjà récupérées par visit_profiles (``context["visited_pages"]``),
+où se chargent souvent les ressources des extensions de formulaire,
+WooCommerce ou réservation. Sans visit_profiles (``--checks fingerprint``),
+seul l'accueil est lu, comme avant.
+"""
 import re
 from collections import Counter
 from typing import List, Optional
@@ -107,7 +114,8 @@ def _versions_agree(sources) -> bool:
 class FingerprintCheck(BaseCheck):
     name = "fingerprint"
     title = "Empreinte WordPress (plugins/thèmes/core)"
-    description = "Énumère les composants installés et leurs versions."
+    description = ("Énumère les composants installés et leurs versions, depuis "
+                   "l'accueil et les pages internes déjà visitées.")
     severity = "INFO"
     access_tier = 1  # mixte : readme.txt et style.css devinés sous --authorized
     depends_on: List[str] = []
@@ -124,13 +132,20 @@ class FingerprintCheck(BaseCheck):
             self.context["inventory"] = {"core": None, "plugins": [], "themes": []}
             return self._result
 
+        internal = self._visited_pages()
+        # L'accueil d'abord : sa version ?ver= prime sur celle d'une page interne.
+        documents = [html] + [page_html for _, page_html in internal]
         ver_by_slug = {}
-        for slug, ver in _VER_RE.findall(html):
-            ver_by_slug.setdefault(slug.lower(), ver)
+        for doc in documents:
+            for slug, ver in _VER_RE.findall(doc):
+                ver_by_slug.setdefault(slug.lower(), ver)
 
-        plugins = self._collect(html, _PLUGIN_RE, ver_by_slug, kind="plugin")
-        themes = self._collect(html, _THEME_RE, ver_by_slug, kind="theme")
-        self._detect_via_generators(html, plugins)
+        combined = "\n".join(documents)
+        plugins = self._collect(combined, _PLUGIN_RE, ver_by_slug, kind="plugin")
+        themes = self._collect(combined, _THEME_RE, ver_by_slug, kind="theme")
+        for doc in documents:
+            self._detect_via_generators(doc, plugins)
+        internal_only = self._internal_only(html, internal, plugins, themes)
         self._probe_common(plugins, themes)
         self._detect_via_rest_namespaces(plugins)
         plugins.sort(key=lambda p: p["slug"])
@@ -147,16 +162,56 @@ class FingerprintCheck(BaseCheck):
         inv = {"core": core, "plugins": plugins, "themes": themes}
         self.context["inventory"] = inv
 
+        evidence = (
+            "Plugins: " + ", ".join(f"{p['slug']} {p['version'] or '?'}" for p in plugins)
+            + "\nThèmes: " + ", ".join(f"{t['slug']} {t['version'] or '?'}" for t in themes)
+        )
+        if internal:
+            evidence += (f"\nPages analysées : accueil + {len(internal)} page(s) "
+                         "interne(s) déjà visitée(s) : "
+                         + ", ".join(url for url, _ in internal))
+            if internal_only:
+                evidence += ("\nVus seulement sur une page interne : "
+                             + ", ".join(internal_only))
         self._result.add_finding(
             message=(f"Empreinte : core={core['version'] if core else '?'}, "
                      f"{len(plugins)} plugin(s), {len(themes)} thème(s)"),
             severity="INFO",
-            evidence=(
-                "Plugins: " + ", ".join(f"{p['slug']} {p['version'] or '?'}" for p in plugins)
-                + "\nThèmes: " + ", ".join(f"{t['slug']} {t['version'] or '?'}" for t in themes)
-            ),
+            evidence=evidence,
             url=self.target, confidence="confirmed")
         return self._result
+
+    def _visited_pages(self):
+        """Pages internes déjà récupérées par visit_profiles : [(url, html)].
+        Vide si visit_profiles n'a pas tourné (aucune requête n'est faite)."""
+        pages = (self.context or {}).get("visited_pages") or []
+        out = []
+        for item in pages:
+            try:
+                url, page_html = item
+            except (TypeError, ValueError):
+                continue
+            if isinstance(page_html, str) and page_html:
+                out.append((str(url), page_html))
+        return out
+
+    @staticmethod
+    def _internal_only(home_html, internal, plugins, themes):
+        """Composants (« plugin:slug », « theme:slug ») absents de l'accueil et
+        cités par une page interne."""
+        if not internal:
+            return []
+        home_p = {m.lower() for m in _PLUGIN_RE.findall(home_html)}
+        home_t = {m.lower() for m in _THEME_RE.findall(home_html)}
+        seen_p, seen_t = set(), set()
+        for _, page_html in internal:
+            seen_p |= {m.lower() for m in _PLUGIN_RE.findall(page_html)}
+            seen_t |= {m.lower() for m in _THEME_RE.findall(page_html)}
+        out = [f"plugin:{p['slug']}" for p in plugins
+               if p["slug"] in seen_p and p["slug"] not in home_p]
+        out += [f"theme:{t['slug']}" for t in themes
+                if t["slug"] in seen_t and t["slug"] not in home_t]
+        return out
 
     # Sources par lesquelles la version core est *volontairement affichée*
     # (retirables d'un coup de configuration/hardening), par opposition aux

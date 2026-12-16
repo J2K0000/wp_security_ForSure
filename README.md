@@ -5,7 +5,7 @@ It sends ordinary read requests, the kind a browser or a WordPress client sends,
 an outside attacker can learn: exposed versions and components, known vulnerabilities, leaked files,
 risky configuration, injected scripts.
 
-[Version française](README.fr.md) · Status: alpha (0.1.0) · License: Apache-2.0
+[Version française](README.fr.md) · Status: alpha (0.2.0) · License: Apache-2.0
 
 ## Who it is for, and what it is not
 
@@ -61,6 +61,24 @@ python -m playwright install chromium
 
 A PyPI package (`wp-security-forsure`) will follow.
 
+### Docker
+
+The image installs the tool with Playwright and Chromium, and runs as an unprivileged user
+(uid 10001):
+
+```bash
+docker build -t wp-security-forsure .
+docker run --rm --cap-drop ALL --security-opt no-new-privileges \
+  -v wpsf-cache:/home/audit/.cache/wp-security-forsure \
+  -v "$PWD/reports:/reports" \
+  wp-security-forsure audit https://example.com --output /reports/report.html
+```
+
+The named volume keeps the CVE, EPSS, KEV and wordpress.org caches between runs; the mounted
+`reports` folder must be writable by uid 10001. `--render` needs Chromium's sandbox, which needs user
+namespaces: if the container's seccomp profile refuses them, the rendering pass is reported as not
+performed and the rest of the audit runs. It never runs without the sandbox.
+
 ## Use
 
 ```bash
@@ -71,11 +89,30 @@ wp-security-forsure audit https://example.com --checks fingerprint,vulnerability
 wp-security-forsure audit https://example.com --authorized   # only with the owner's written permission
 wp-security-forsure audit https://example.com --render       # also run pages in a sandboxed Chromium
 wp-security-forsure audit https://example.com --delay 3      # slower, for a fragile shared host
+wp-security-forsure audit https://example.com --lang fr      # interface and reports in French
+wp-security-forsure audit https://example.com --output audit.sarif   # SARIF 2.1.0
+wp-security-forsure audit https://example.com --format json --quiet > audit.json
+wp-security-forsure diff before.json after.json              # what changed between two audits
 wp-security-forsure refresh-kev    # download the CISA KEV catalogue (network, on request only)
 wp-security-forsure refresh-epss   # download EPSS scores (network, on request only)
 ```
 
-Reports come as terminal text, JSON or a standalone HTML page. Report text is written in French.
+Reports come as terminal text, JSON, a standalone HTML page or SARIF 2.1.0 (`--format`, or the
+extension of `--output`: `.json`, `.html`, `.sarif`). The interface and the reports are in English by
+default; `--lang fr` (or `lang: fr` in the configuration) switches them to French. Finding messages
+are written by each check and most of them are still in French.
+
+Progress goes to the error output (stderr), one line per check with the requests used and the time
+elapsed, so a JSON or SARIF report sent to the standard output stays clean. `--quiet` (`-q`) hides it.
+
+When findings match what mass-scanning bots look for, an "Opportunistic bot exposure" block opens the
+HTML and terminal reports (`opportunistic_exposure` in JSON). It groups them by vector: known flaws
+exploited at scale (a CVE in the CISA KEV catalogue, wp2shell, an EPSS score of at least 10%), leaked
+credentials and sensitive files (`.env`, `wp-config` copies, `debug.log`, SQL dumps, Adminer,
+phpMyAdmin), account harvesting (user enumeration, login and XML-RPC surface, risky account names) and
+a compromise already in place (ClickFix, EtherHiding, malware, cloaking, nulled plugins). It sends no
+request and creates no finding: it reorders what the checks found.
+
 Every report ends with what the audit cannot see, account hardening advice (two-factor authentication
 on every administrator) and an incident response procedure, moved to the top when a finding points to a
 compromise. In JSON they sit under `audit_limits`, `recommendations` and `incident_response`.
@@ -88,6 +125,18 @@ Usernames found during the audit are masked (`ju***`) unless they are themselves
 | 1 | At least one confirmed critical finding (takes precedence over 3) |
 | 2 | Usage error: bad argument, unknown check, unreadable configuration |
 | 3 | Incomplete audit: target unreachable, blocked the audit, or at least one check failed |
+
+`diff` compares two JSON reports of the same site, without any network request: new findings,
+resolved findings, and findings whose severity or confidence changed (`--format terminal|json`,
+`--output`, `--lang`). A check that failed or was not performed in one report is left out of
+the comparison instead of counting its findings as resolved or new. Its exit code is `1` when
+a confirmed critical finding appeared or a finding became confirmed critical, `0` otherwise, `2` on a
+usage error or an unreadable report.
+
+SARIF output has one rule per check performed and one result per finding above INFO, with
+`partialFingerprints` that stay the same from one audit to the next. Locations are the audited URLs,
+not files of a repository. An incomplete audit sets `executionSuccessful` to false and lists the
+checks not performed, so an empty SARIF file never passes for a clean site.
 
 Each finding carries a confidence level. `confirmed` means the evidence is deterministic;
 `potential` means it has to be checked by hand. The tool never upgrades a guess to a certainty.
@@ -107,10 +156,12 @@ what an attacker gains:
   in Chromium: clipboard writes, blockchain calls, JavaScript redirects and fake CAPTCHA overlays are
   recorded. Under a full-screen fake CAPTCHA or keyboard instructions, one element whose label mentions a
   verification is clicked once to reveal the command the page copies.
-- Takeover and intrusion: component and version fingerprint, known CVEs (raised to critical when listed
+- Takeover and intrusion: component and version fingerprint (the home page, plus the internal pages
+  the visitor profiles already fetched, without any extra request), known CVEs (raised to critical when listed
   in the CISA Known Exploited Vulnerabilities catalogue), a core version that wordpress.org marks insecure
-  or that lags behind its branch, plugins closed on wordpress.org or not updated for 2 years (the tool's
-  threshold), maintenance tools left in production (database reset, file managers, SQL consoles),
+  or that lags behind its branch, plugins and themes closed on wordpress.org or not updated for 2 years (the tool's
+  threshold), themes absent from the directory (premium, custom, child or removed themes, reported
+  for you to check), maintenance tools left in production (database reset, file managers, SQL consoles),
   risky account names (`admin`, `test`, the site's own name), REST API batch exposure
   (wp2shell), plugin REST routes that accept a user URL, nulled plugins, notable plugin attack surface,
   login exposure and user enumeration, WordPress features (XML-RPC, oEmbed, application passwords),
@@ -155,6 +206,7 @@ Besides the target, an audit contacts:
 | `www.wpvulnerability.net` | Known vulnerabilities for each detected component | For each component not in the local cache or cached more than 7 days ago |
 | `api.wordpress.org` | Core release status (`stable-check`, `version-check`) | Every audit, cached 24 hours |
 | `api.wordpress.org` | Plugin information: closed, abandoned, nulled copies | For each detected plugin, cached 7 days |
+| `api.wordpress.org` | Theme information: closed, abandoned, absent from the directory | For each detected theme, cached 7 days |
 | Hosts referenced by the home page | Dangling third-party services (takeover check) | Every audit (DNS and `GET`, same guards) |
 | Third-party script hosts | Content of up to 10 unknown scripts referenced by the audited pages (well-known services and blockchain libraries excluded) | Every audit |
 | Hosts the pages load (scripts, fonts, iframes) | What a visitor's browser loads, in Chromium, `GET` only | Only with `--render` (`render_third_party: false` blocks them) |
@@ -179,7 +231,7 @@ keep reports private and delete them when the engagement ends.
 - Vulnerability data: [WPVulnerability](https://www.wpvulnerability.net/), queried at run time.
 - Exploit prediction: [EPSS by FIRST](https://www.first.org/epss/), downloaded on request.
 - Active exploitation: [CISA Known Exploited Vulnerabilities](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), downloaded on request.
-- Core and plugin status: the public [WordPress.org API](https://api.wordpress.org/).
+- Core, plugin and theme status: the public [WordPress.org API](https://api.wordpress.org/).
 - Injection signatures: indicators published by Microsoft Threat Intelligence, Google Threat
   Intelligence, Trend Micro and Rapid7, with their sources cited in
   `wp_security_forsure/signatures/injection_signatures.yaml`.
@@ -187,7 +239,7 @@ keep reports private and delete them when the engagement ends.
 ## Roadmap
 
 - A read-only authenticated mode for integrity checks (checksums, drop-ins, mu-plugins, administrators).
-- SARIF output and a `diff` between two reports.
+- Finding messages translated into English (the interface and report structure already are).
 - An offline WPVulnerability snapshot, and watched plugin lists fed by CVE data.
 
 ## Contributing

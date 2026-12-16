@@ -157,7 +157,10 @@ def test_absent_kev_snapshot_changes_nothing_and_is_declared(tmp_path):
     assert hit["severity"] == "HIGH" and "kev" not in hit
     ds = result.data_sources["kev"]
     assert ds["present"] is False
-    assert ds["label"] == "KEV absent : lancer refresh-kev"
+    assert ds["label"] == "KEV missing: run refresh-kev"
+    from wp_security_forsure.scanner.vulndb import freshness
+    fr = freshness.localized(result.data_sources, "fr")["kev"]
+    assert fr["label"] == "KEV absent : lancer refresh-kev"
 
 
 def test_data_sources_give_kev_snapshot_date(tmp_path):
@@ -229,9 +232,13 @@ def test_refresh_kev_failure_keeps_existing_snapshot(tmp_path):
 def test_cli_refresh_kev_writes_user_cache_and_reports_failure(capsys):
     responses.add(responses.GET, KEV_URL, json=_feed(), status=200)
     assert cli.main(["refresh-kev"]) == cli.EXIT_OK
+    assert "5 entries" in capsys.readouterr().out
+    assert cli.main(["refresh-kev", "--lang", "fr"]) == cli.EXIT_OK
     assert "5 entrées" in capsys.readouterr().out
     assert load_kev(kev_path()).present
     responses.replace(responses.GET, KEV_URL, body=ConnectionError("hors ligne"))
     assert cli.main(["refresh-kev"]) == cli.EXIT_INCOMPLETE
+    assert "Existing snapshot kept" in capsys.readouterr().err
+    assert cli.main(["refresh-kev", "--lang", "fr"]) == cli.EXIT_INCOMPLETE
     assert "Instantané existant conservé" in capsys.readouterr().err
     assert load_kev(kev_path()).present

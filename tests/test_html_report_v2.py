@@ -12,7 +12,7 @@ def _mixed():
 
 
 def test_impact_line_present():
-    out = HTMLReporter(_mixed(), "https://cible.test", {}).generate()
+    out = HTMLReporter(_mixed(), "https://cible.test", {"lang": "fr"}).generate()
     # Narratif d'accès attaquant par constat (donnée → chemin → permet ensuite).
     assert "Donnée / accès :" in out
     assert "Permet ensuite :" in out
@@ -23,14 +23,14 @@ def test_impact_line_present():
 
 
 def test_ok_control_not_shown_as_finding_but_in_conformes():
-    out = HTMLReporter(_mixed(), "https://cible.test", {}).generate()
+    out = HTMLReporter(_mixed(), "https://cible.test", {"lang": "fr"}).generate()
     # le contrôle conforme apparaît dans la section repliée (nom échappé)
     assert "Détection de Plugins &amp; Thèmes Nullés" in out
     assert "conformes" in out
 
 
 def test_verdict_first_methodo_last_crescendo():
-    out = HTMLReporter(_mixed(), "https://cible.test", {}).generate()
+    out = HTMLReporter(_mixed(), "https://cible.test", {"lang": "fr"}).generate()
     # Entonnoir : verdict dirigeant en langage clair d'abord, méthodo en annexe.
     assert "Pour le dirigeant" in out
     assert "Niveau de risque : Critique" in out          # CRITICAL confirmé

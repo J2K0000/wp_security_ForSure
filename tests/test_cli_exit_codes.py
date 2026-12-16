@@ -21,7 +21,8 @@ def _result(name="c", status=st.STATUS_OK, severity=None, confidence="confirmed"
 
 
 def _patch_run(monkeypatch, results):
-    monkeypatch.setattr(ScanEngine, "run_all", lambda self: results)
+    monkeypatch.setattr(ScanEngine, "run_all",
+                        lambda self, on_progress=None: results)
 
 
 @pytest.mark.parametrize("results, expected", [
@@ -49,7 +50,7 @@ def test_main_returns_3_when_target_unreachable(capsys):
                          "--format", "json"])
     assert code == 3
     data = json.loads(capsys.readouterr().out.strip())
-    assert data["summary"]["audit_status"] == "incomplet"
+    assert data["summary"]["audit_status"] == "incomplete"
 
 
 def test_main_returns_1_on_confirmed_critical_even_if_incomplete(monkeypatch, capsys):
@@ -94,15 +95,19 @@ def test_missing_config_file_is_usage_error(tmp_path, capsys):
     assert exc.value.code == 2
 
 
-def test_help_documents_exit_codes_and_no_active_mode(capsys):
+@pytest.mark.parametrize("argv, heading, incomplete", [
+    (["--help"], "Exit codes", "incomplete audit"),
+    (["--lang", "fr", "--help"], "Codes de sortie", "audit incomplet"),
+])
+def test_help_documents_exit_codes_and_no_active_mode(capsys, argv, heading, incomplete):
     with pytest.raises(SystemExit) as exc:
-        cli.main(["--help"])
+        cli.main(argv)
     assert exc.value.code == 0
     out = capsys.readouterr().out
-    assert "Codes de sortie" in out
+    assert heading in out
     for line in ("0 ", "1 ", "2 ", "3 "):
         assert f"\n  {line}" in out
-    assert "audit incomplet" in out
+    assert incomplete in out
     low = out.lower()
     assert "aggressive" not in low
     assert "destructi" not in low
@@ -142,8 +147,11 @@ def test_terminal_report_to_file_is_not_empty(monkeypatch, tmp_path, capsys):
     out_file = tmp_path / "rapport.txt"
     cli.main(["audit", TARGET, "--output", str(out_file)])
     content = out_file.read_text(encoding="utf-8")
-    assert "RAPPORT" in content
+    assert "AUDIT REPORT" in content
     assert "constat c" in content
+    out_fr = tmp_path / "rapport_fr.txt"
+    cli.main(["audit", TARGET, "--lang", "fr", "--output", str(out_fr)])
+    assert "RAPPORT D'AUDIT" in out_fr.read_text(encoding="utf-8")
 
 
 class _ListedCheck(BaseCheck):
@@ -157,15 +165,20 @@ class _ListedCheck(BaseCheck):
         return self._result
 
 
-def test_list_is_generated_from_registry(monkeypatch, capsys):
+@pytest.mark.parametrize("lang", ["en", "fr"])
+def test_list_is_generated_from_registry(monkeypatch, capsys, lang):
+    from wp_security_forsure.i18n import check_title
     monkeypatch.setitem(CHECK_REGISTRY, _ListedCheck.name, _ListedCheck)
-    assert cli.main(["list"]) == 0
+    assert cli.main(["list", "--lang", lang]) == 0
     out = capsys.readouterr().out
     for name, cls in CHECK_REGISTRY.items():
         assert name in out
-        assert cls.title in out
+        assert check_title(name, cls.title, lang) in out
+    # Check absent du catalogue i18n : son propre texte, quelle que soit la langue.
+    assert "Contrôle de démonstration" in out
     assert "Description issue du registre." in out
     assert f"{len(CHECK_REGISTRY)} " in out
+    assert ("checks available" if lang == "en" else "checks disponibles") in out
 
 
 def test_catalog_carries_priority(monkeypatch):

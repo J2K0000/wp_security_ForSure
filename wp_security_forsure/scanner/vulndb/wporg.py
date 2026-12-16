@@ -19,6 +19,14 @@ Répertoire des extensions (API 1.2, ``plugin_information``) :
   - 404 (ou 200) + autre ``error`` : absente du répertoire (``absent`` :
     extension premium ou sur mesure, aucune conclusion) ;
   - autre statut, corps non JSON, erreur réseau : ``unknown``.
+
+Répertoire des thèmes (API 1.2, ``theme_information``), mêmes règles, même
+cache de 7 jours et même validation du slug. L'API ne distingue pas un thème
+retiré (suspendu) d'un thème qui n'y a jamais été publié : les deux
+répondent 404 ``{"error": "Theme not found"}`` (constat du 2026-12-16 sur un
+thème suspendu connu) et sont classés ``absent`` (retiré, premium ou sur
+mesure). Un ``closed: true`` éventuel est classé ``closed`` comme pour les
+extensions.
 """
 import re
 from dataclasses import dataclass, field
@@ -48,6 +56,11 @@ _PLUGIN_FIELDS = ("name", "slug", "version", "last_updated", "added",
                   "active_installs", "requires", "tested", "closed",
                   "closed_date", "reason", "reason_text", "error")
 
+# Champs conservés d'une fiche de thème.
+_THEME_FIELDS = ("name", "slug", "version", "last_updated", "last_updated_time",
+                 "creation_time", "requires", "requires_php", "closed",
+                 "closed_date", "reason", "reason_text", "error")
+
 _DATE_RE = re.compile(r"^(\d{4})-(\d{2})-(\d{2})")
 
 GetUrl = Callable[..., Any]
@@ -61,6 +74,16 @@ def plugin_info_url(slug: str) -> str:
 
 def plugin_page_url(slug: str) -> str:
     return f"https://wordpress.org/plugins/{quote(slug, safe='')}/"
+
+
+def theme_info_url(slug: str) -> str:
+    """URL de la fiche d'un thème (API 1.2, theme_information)."""
+    return (f"{API_HOST}/themes/info/1.2/?action=theme_information"
+            f"&request[slug]={quote(slug, safe='')}")
+
+
+def theme_page_url(slug: str) -> str:
+    return f"https://wordpress.org/themes/{quote(slug, safe='')}/"
 
 
 def valid_slug(slug) -> bool:
@@ -142,10 +165,10 @@ class PluginRecord:
         return parse_date(self.data.get("last_updated"))
 
 
-def _compact_plugin(data):
+def _compact_plugin(data, fields=_PLUGIN_FIELDS):
     if not isinstance(data, dict):
         return data
-    out = {k: data[k] for k in _PLUGIN_FIELDS if k in data}
+    out = {k: data[k] for k in fields if k in data}
     if data.get("closed") is True or data.get("error") == "closed":
         # Texte de fermeture publié par wordpress.org (temporaire, définitive...).
         if data.get("description"):
@@ -333,6 +356,26 @@ class WporgDirectory:
             return {"status": raw["status"], "data": _compact_plugin(raw["data"])}
 
         cached = self._cached("plugin_info", slug, fetch)
+        if cached is None:
+            return PluginRecord(slug=slug, state=UNKNOWN)
+        raw = cached.data
+        data = raw.get("data") if isinstance(raw.get("data"), dict) else {}
+        return PluginRecord(slug=slug, state=classify_plugin(raw), data=data,
+                            stale=cached.stale, fetched_at=cached.fetched_at)
+
+    def theme(self, slug: str) -> PluginRecord:
+        """Fiche d'un thème du répertoire (mêmes états que plugin())."""
+        if not valid_slug(slug):
+            return PluginRecord(slug=str(slug), state=UNKNOWN)
+
+        def fetch():
+            raw = self._request(theme_info_url(slug), accept_404=True)
+            if raw is None or classify_plugin(raw) == UNKNOWN:
+                return None   # rien de concluant : jamais mis en cache
+            return {"status": raw["status"],
+                    "data": _compact_plugin(raw["data"], _THEME_FIELDS)}
+
+        cached = self._cached("theme_info", slug, fetch)
         if cached is None:
             return PluginRecord(slug=slug, state=UNKNOWN)
         raw = cached.data

@@ -77,20 +77,24 @@ def test_json_reports_cve_source_cache_date_and_epss_age(tmp_path):
 
 
 def test_html_reports_cve_source_cache_date_and_epss_age(tmp_path):
-    out = HTMLReporter(_scan(tmp_path, FIXTURE), TARGET, {}).generate()
+    out = HTMLReporter(_scan(tmp_path, FIXTURE), TARGET, {"lang": "fr"}).generate()
     assert "wpvulnerability.net" in out
     assert "2026-11-20" in out
     assert "2026-07-20" in out
     assert "125 jours" in out
+    out_en = HTMLReporter(_scan(tmp_path, FIXTURE), TARGET, {}).generate()
+    assert "age: 125 days" in out_en
 
 
 def test_epss_absent_is_said_not_silenced(tmp_path):
     results = _scan(tmp_path, tmp_path / "absent.csv")
-    data = json.loads(JSONReporter(results, TARGET, {}).generate())
+    data = json.loads(JSONReporter(results, TARGET, {"lang": "fr"}).generate())
     assert data["data_sources"]["epss"]["present"] is False
     assert "EPSS absent" in data["data_sources"]["epss"]["label"]
-    out = HTMLReporter(results, TARGET, {}).generate()
+    out = HTMLReporter(results, TARGET, {"lang": "fr"}).generate()
     assert "EPSS absent" in out
+    data_en = json.loads(JSONReporter(results, TARGET, {}).generate())
+    assert "EPSS missing" in data_en["data_sources"]["epss"]["label"]
 
 
 def test_reports_say_when_cve_database_was_not_consulted():

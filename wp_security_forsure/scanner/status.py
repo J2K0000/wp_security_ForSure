@@ -9,18 +9,29 @@ ni dans les conformes ni dans les erreurs et ne change pas le code de sortie.
 défaut ``ok``, ce qui reste compatible avec un futur champ déclaré.
 """
 
-from .access_tiers import SKIPPED_LABEL
+from ..i18n import pick, t
 
 STATUS_OK = "ok"
 STATUS_ERROR = "error"
 STATUS_SKIPPED = "skipped"
 
-STATUS_LABELS = {
-    STATUS_OK: "Contrôle réalisé",
-    STATUS_ERROR: "Contrôle non réalisé (erreur)",
-    STATUS_SKIPPED: SKIPPED_LABEL,
+_STATUS_KEYS = {
+    STATUS_OK: "status.ok",
+    STATUS_ERROR: "status.error",
+    STATUS_SKIPPED: "status.skipped",
 }
+# Libellés par défaut (anglais) ; status_label(status, lang) pour une langue.
+STATUS_LABELS = {status: t(key) for status, key in _STATUS_KEYS.items()}
 ERROR_LABEL = STATUS_LABELS[STATUS_ERROR]
+
+
+def status_label(status: str, lang=None) -> str:
+    """Libellé d'un statut dans la langue du rapport."""
+    return t(_STATUS_KEYS[status], lang)
+
+
+def error_label(lang=None) -> str:
+    return status_label(STATUS_ERROR, lang)
 
 
 def get_status(result) -> str:
@@ -44,10 +55,14 @@ def error_results(results) -> list:
     return [r for r in results if is_error(r)]
 
 
-def skip_label(result) -> str:
+def skip_label(result, lang=None) -> str:
     """Pourquoi un contrôle n'a pas été lancé : faute de --authorized par
-    défaut, ou passe facultative non demandée (attribut ``skip_reason``)."""
-    return getattr(result, "skip_reason", None) or SKIPPED_LABEL
+    défaut, ou passe facultative non demandée (attribut ``skip_reason`` :
+    texte, ou dictionnaire {langue: texte})."""
+    reason = getattr(result, "skip_reason", None)
+    if isinstance(reason, dict) and reason:
+        return pick(reason, lang)
+    return reason or status_label(STATUS_SKIPPED, lang)
 
 
 def is_skipped(result) -> bool:
@@ -69,10 +84,9 @@ def audit_is_complete(results) -> bool:
     return bool(ok_results(results)) and not error_results(results)
 
 
-def incomplete_label(results) -> str:
+def incomplete_label(results, lang=None) -> str:
     """Phrase courte « audit incomplet » pour les rapports."""
     errors = error_results(results)
     if not errors and not ok_results(results):
-        return "Audit incomplet : aucun contrôle exécuté."
-    return (f"Audit incomplet : {len(errors)} contrôle(s) non réalisé(s) "
-            "(erreur ou cible injoignable).")
+        return t("status.incomplete_none", lang)
+    return t("status.incomplete_errors", lang, count=len(errors))

@@ -1,17 +1,20 @@
 """wp_security_ForSure: passive WordPress security audit
 
 Usage:
-  python3 -m wp_security_forsure audit https://cible.com
-  python3 -m wp_security_forsure audit https://cible.com --checks ssl_tls,security_headers
-  python3 -m wp_security_forsure audit https://cible.com --output rapport.html   # format déduit de l'extension
-  python3 -m wp_security_forsure audit https://cible.com --authorized   # autorisation écrite du propriétaire
-  python3 -m wp_security_forsure list                      # Lister les checks disponibles
-  python3 -m wp_security_forsure vulncache --info          # Etat du cache CVE
-  python3 -m wp_security_forsure vulncache --clear         # Vider le cache CVE
-  python3 -m wp_security_forsure refresh-epss              # Télécharge le snapshot EPSS (réseau)
-  python3 -m wp_security_forsure refresh-kev               # Télécharge le catalogue CISA KEV (réseau)
+  wp-security-forsure audit https://example.com
+  wp-security-forsure audit https://example.com --checks ssl_tls,security_headers
+  wp-security-forsure audit https://example.com --output report.html   # format from the extension
+  wp-security-forsure audit https://example.com --format sarif -o results.sarif
+  wp-security-forsure audit https://example.com --authorized   # owner's written permission
+  wp-security-forsure audit https://example.com --lang fr      # French report and interface
+  wp-security-forsure diff old.json new.json                   # compare two JSON reports
+  wp-security-forsure list                      # available checks
+  wp-security-forsure vulncache --info          # CVE cache state
+  wp-security-forsure vulncache --clear         # clear the CVE cache
+  wp-security-forsure refresh-epss              # download the EPSS snapshot (network)
+  wp-security-forsure refresh-kev               # download the CISA KEV catalog (network)
 
-Codes de sortie : voir EXIT_CODES_HELP (affiché par --help).
+Exit codes: see EXIT_CODES_HELP (shown by --help).
 """
 
 import argparse
@@ -29,8 +32,9 @@ except (AttributeError, ValueError):
     pass
 
 from . import __version__
-from .scanner.engine import PRIORITY_LABELS, ScanEngine, UnknownCheckError, check_catalog
-from .scanner.reporters import get_reporter
+from .i18n import DEFAULT_LANG, SUPPORTED_LANGS, normalize_lang, t
+from .scanner.engine import ScanEngine, UnknownCheckError, check_catalog, priority_label
+from .scanner.reporters import FORMATS, get_reporter
 from .scanner.status import audit_is_complete
 from .scanner.vulndb.cache import epss_path, kev_path, vulncache_path
 
@@ -39,34 +43,16 @@ EXIT_CRITICAL = 1
 EXIT_USAGE = 2
 EXIT_INCOMPLETE = 3
 
-EXIT_CODES_HELP = """\
-Codes de sortie :
-  0  audit complet, aucun constat CRITICAL confirmé
-  1  au moins un constat CRITICAL confirmé (l'emporte sur le code 3)
-  2  erreur d'usage : argument invalide, check inconnu, configuration illisible
-  3  audit incomplet : cible injoignable ou au moins un contrôle en erreur ;
-     refresh-kev : téléchargement impossible (instantané existant conservé)
+# Textes d'aide dans la langue par défaut (anglais) ; build_parser(lang)
+# construit l'aide dans une autre langue.
+EXIT_CODES_HELP = t("cli.epilog")
+RENDER_HELP = t("cli.help.render")
+AUTHORIZED_HELP = t("cli.help.authorized")
 
-Format du rapport : --format, sinon déduit de l'extension de --output
-(.html, .json ; toute autre extension : texte du rapport terminal).
-Cache CVE, snapshot EPSS, catalogue CISA KEV et cache wordpress.org : dossier
-de cache utilisateur, modifiable par la variable d'environnement
-WP_SECURITY_FORSURE_CACHE_DIR."""
+_FORMAT_BY_EXTENSION = {".html": "html", ".htm": "html", ".json": "json",
+                        ".sarif": "sarif"}
 
-_FORMAT_BY_EXTENSION = {".html": "html", ".htm": "html", ".json": "json"}
-
-RENDER_HELP = (
-    "Passe facultative : exécute l'accueil et une page interne dans Chromium "
-    "(bac à sable actif, lecture seule) pour voir les faux CAPTCHA ClickFix et "
-    "les chargeurs EtherHiding construits par JavaScript. Nécessite pip install "
-    "\"wp-security-forsure[render]\" et python -m playwright install chromium. "
-    "Le JavaScript du site s'exécute : à lancer depuis une machine jetable.")
-
-AUTHORIZED_HELP = (
-    "Réservée à l'audit d'un site dont on a l'autorisation écrite du "
-    "propriétaire. Active la recherche de chemins non liés (niveau 2 : "
-    "sauvegardes, .env, .git/, listings de répertoires, readme.txt "
-    "d'extensions devinés...). Le scanner reste en lecture seule.")
+ACTIONS = ["audit", "list", "vulncache", "refresh-epss", "refresh-kev", "diff"]
 
 
 def load_config():
@@ -77,21 +63,23 @@ def load_config():
     return {}
 
 
-def list_checks():
+def list_checks(lang=None):
     """Liste générée depuis le registre du moteur (nom, titre, description,
     priorité) : tout check découvert y figure, sans liste à maintenir."""
-    catalog = check_catalog()
-    print(f"{len(catalog)} checks disponibles, par priorité :")
+    catalog = check_catalog(lang)
+    print(t("cli.list.heading", lang, count=len(catalog)))
     current = object()
     for check in catalog:
         prio = check["priority"]
         if prio != current:
             current = prio
-            label = PRIORITY_LABELS.get(prio)
+            label = priority_label(prio, lang)
             if label:
-                heading = f"Priorité {prio} : {label}"
+                heading = t("cli.list.priority", lang, prio=prio, label=label)
+            elif prio:
+                heading = t("cli.list.priority_bare", lang, prio=prio)
             else:
-                heading = f"Priorité {prio}" if prio else "Priorité non définie"
+                heading = t("cli.list.priority_none", lang)
             print(f"\n{heading}")
         print(f"  {check['name']:<20} {check['title']}")
         if check["description"]:
@@ -200,54 +188,124 @@ def resolve_format(fmt, output) -> str:
     return "terminal"
 
 
-def build_parser() -> argparse.ArgumentParser:
+def detect_lang(argv=None) -> str:
+    """Langue de l'interface avant l'analyse complète des arguments (l'aide
+    de --help doit déjà être dans la bonne langue) : option --lang, sinon
+    clé ``lang`` de la configuration livrée, sinon anglais."""
+    pre = argparse.ArgumentParser(add_help=False)
+    pre.add_argument("--lang", default=None)
+    known, _ = pre.parse_known_args(argv)
+    if known.lang:
+        return normalize_lang(known.lang)
+    return normalize_lang(load_config().get("lang") or DEFAULT_LANG)
+
+
+class ProgressPrinter:
+    """Affiche la progression de l'audit sur un flux d'erreur (stderr), jamais
+    sur la sortie standard : un rapport JSON ou SARIF envoyé sur stdout reste
+    intact. Sur un terminal, la ligne « en cours » est réécrite sur place."""
+
+    def __init__(self, stream=None, lang=None):
+        self.stream = stream if stream is not None else sys.stderr
+        self.lang = lang
+        isatty = getattr(self.stream, "isatty", None)
+        self.interactive = bool(isatty and isatty())
+
+    def __call__(self, event: dict) -> None:
+        lang = self.lang
+        if event["phase"] == "start":
+            if self.interactive:
+                line = t("cli.progress.start", lang, index=event["index"],
+                         total=event["total"], name=event["name"])
+                self.stream.write("\r\x1b[2K" + line)
+                self.stream.flush()
+            return
+        status = {"ok": "cli.progress.ok", "error": "cli.progress.error",
+                  "skipped": "cli.progress.skipped"}.get(event.get("status"),
+                                                         "cli.progress.ok")
+        line = t("cli.progress.done", lang, index=event["index"],
+                 total=event["total"], name=event["name"], status=t(status, lang),
+                 requests=event["requests"], elapsed=event["elapsed"])
+        prefix = "\r\x1b[2K" if self.interactive else ""
+        self.stream.write(prefix + line + "\n")
+        self.stream.flush()
+
+
+def build_parser(lang=None) -> argparse.ArgumentParser:
+    lang = normalize_lang(lang)
     parser = argparse.ArgumentParser(
         prog="wp-security-forsure",
-        description="wp_security_ForSure : audit de sécurité WordPress passif et en lecture seule",
-        epilog=EXIT_CODES_HELP,
+        description=t("cli.description", lang),
+        epilog=t("cli.epilog", lang),
         formatter_class=argparse.RawDescriptionHelpFormatter,
     )
     parser.add_argument("--version", action="version",
                         version=f"%(prog)s {__version__}")
-    parser.add_argument("action", nargs="?", default="audit",
-                        choices=["audit", "list", "vulncache", "refresh-epss",
-                                 "refresh-kev"],
-                        help="Action à exécuter")
-    parser.add_argument("target", nargs="?",
-                        help="URL cible (ex: https://cible.com)")
-    parser.add_argument("--checks", "-c",
-                        help="Checks spécifiques, séparés par des virgules "
-                             "(noms donnés par la commande list)")
-    parser.add_argument("--output", "-o",
-                        help="Fichier de sortie (rapport)")
-    parser.add_argument("--format", "-f", choices=["terminal", "json", "html"],
-                        default=None,
-                        help="Format de sortie (par défaut : déduit de l'extension "
-                             "de --output, sinon terminal)")
+    parser.add_argument("action", nargs="?", default="audit", choices=ACTIONS,
+                        help=t("cli.help.action", lang))
+    parser.add_argument("target", nargs="?", help=t("cli.help.target", lang))
+    parser.add_argument("target2", nargs="?", metavar="NEW_REPORT",
+                        help=t("cli.help.target2", lang))
+    parser.add_argument("--checks", "-c", help=t("cli.help.checks", lang))
+    parser.add_argument("--output", "-o", help=t("cli.help.output", lang))
+    parser.add_argument("--format", "-f", choices=list(FORMATS), default=None,
+                        help=t("cli.help.format", lang))
+    parser.add_argument("--lang", choices=list(SUPPORTED_LANGS), default=None,
+                        help=t("cli.help.lang", lang))
+    parser.add_argument("--quiet", "-q", action="store_true", default=False,
+                        help=t("cli.help.quiet", lang))
     parser.add_argument("--timeout", type=int, default=30,
-                        help="Timeout HTTP (secondes)")
-    parser.add_argument("--delay", type=float, default=None, metavar="SECONDES",
-                        help=("Délai entre deux requêtes vers le site audité "
-                              "(défaut : request_delay de la configuration, 1 s ; "
-                              "2 s au moins pour les chemins devinés). "
-                              "Augmenter sur un hébergement mutualisé."))
-    parser.add_argument("--config",
-                        help="Chemin vers config personnalisée")
+                        help=t("cli.help.timeout", lang))
+    parser.add_argument("--delay", type=float, default=None, metavar="SECONDS",
+                        help=t("cli.help.delay", lang))
+    parser.add_argument("--config", help=t("cli.help.config", lang))
     parser.add_argument("--authorized", action="store_true", default=False,
-                        help=AUTHORIZED_HELP)
+                        help=t("cli.help.authorized", lang))
     parser.add_argument("--render", action="store_true", default=False,
-                        help=RENDER_HELP)
-    parser.add_argument("--clear", action="store_true", help="vulncache : vider le cache")
-    parser.add_argument("--info", action="store_true", help="vulncache : afficher l'état du cache")
+                        help=t("cli.help.render", lang))
+    parser.add_argument("--clear", action="store_true", help=t("cli.help.clear", lang))
+    parser.add_argument("--info", action="store_true", help=t("cli.help.info", lang))
     return parser
 
 
+def run_diff(args, parser, lang) -> int:
+    """Action diff : compare deux rapports JSON (aucune requête réseau)."""
+    from .diff import DiffError, compare, exit_code, load_report, render_json, render_text
+    if not args.target or not args.target2:
+        parser.error(t("diff.err_args", lang))
+    fmt = args.format or ("json" if args.output and
+                          Path(args.output).suffix.lower() == ".json" else "terminal")
+    if fmt not in ("terminal", "json"):
+        parser.error(t("diff.err_format", lang))
+    try:
+        old = load_report(args.target, lang)
+        new = load_report(args.target2, lang)
+    except DiffError as exc:
+        print(f"{parser.prog}: error: {exc}", file=sys.stderr)
+        return EXIT_USAGE
+    result = compare(old, new)
+    output = render_json(result) if fmt == "json" else render_text(result, lang)
+    if args.output:
+        with open(args.output, "w", encoding="utf-8") as fh:
+            fh.write(output)
+        print(t("report.saved", lang, path=args.output))
+    else:
+        sys.stdout.write(output)
+    return exit_code(result)
+
+
 def main(argv=None):
-    parser = build_parser()
+    lang = detect_lang(argv)
+    parser = build_parser(lang)
     args = parser.parse_args(argv)
+    if args.lang:
+        lang = args.lang
 
     if args.action == "list":
-        return list_checks()
+        return list_checks(lang)
+
+    if args.action == "diff":
+        return run_diff(args, parser, lang)
 
     if args.action == "vulncache":
         from .scanner.vulndb.cache import VulnCache
@@ -255,19 +313,19 @@ def main(argv=None):
         cache = VulnCache(str(path))
         if args.clear:
             cache.clear()
-            print(f"Cache CVE vidé : {path}")
+            print(t("cli.vulncache.cleared", lang, path=path))
         else:
             info = cache.info()
-            print(f"Cache CVE : {path}")
-            print(f"Entrées en cache : {info['entries']}")
+            print(t("cli.vulncache.path", lang, path=path))
+            print(t("cli.vulncache.entries", lang, count=info["entries"]))
             if info.get("oldest"):
                 oldest = datetime.fromtimestamp(info["oldest"], timezone.utc)
-                print(f"Fiche la plus ancienne : {oldest.date().isoformat()}")
+                print(t("cli.vulncache.oldest", lang, day=oldest.date().isoformat()))
         return EXIT_OK
 
     if args.action == "refresh-epss":
         path = refresh_epss(epss_path())
-        print(f"EPSS snapshot écrit : {path}")
+        print(t("cli.epss.written", lang, path=path))
         return EXIT_OK
 
     if args.action == "refresh-kev":
@@ -275,15 +333,16 @@ def main(argv=None):
         try:
             path, count, version = refresh_kev(kev_path(), timeout=args.timeout)
         except (requests.RequestException, ValueError, OSError) as e:
-            print(f"Téléchargement du catalogue CISA KEV impossible : {e}. "
-                  "Instantané existant conservé.", file=sys.stderr)
+            print(t("cli.kev.failed", lang, error=e), file=sys.stderr)
             return EXIT_INCOMPLETE
-        print(f"Catalogue CISA KEV écrit : {path} ({count} entrées"
-              + (f", version {version})" if version else ")"))
+        print(t("cli.kev.written", lang, path=path, count=count,
+                version=f", version {version}" if version else ""))
         return EXIT_OK
 
     if not args.target:
-        parser.error("L'URL cible est requise pour l'action 'audit'")
+        parser.error(t("cli.err.target", lang))
+    if args.target2:
+        parser.error(t("cli.err.extra", lang, value=args.target2))
 
     target = args.target.rstrip("/")
     if not target.startswith("http"):
@@ -296,15 +355,17 @@ def main(argv=None):
             with open(args.config, encoding="utf-8") as f:
                 custom = yaml.safe_load(f) or {}
         except (OSError, yaml.YAMLError) as e:
-            parser.error(f"configuration illisible ({args.config}) : {e}")
+            parser.error(t("cli.err.config_unreadable", lang, path=args.config, error=e))
         if not isinstance(custom, dict):
-            parser.error(f"configuration invalide ({args.config}) : "
-                         "un dictionnaire YAML est attendu")
+            parser.error(t("cli.err.config_invalid", lang, path=args.config))
         config.update(custom)
+    # Langue : --lang, sinon clé `lang` de la configuration, sinon anglais.
+    lang = normalize_lang(args.lang or config.get("lang") or lang)
+    config["lang"] = lang
     config["timeout"] = args.timeout
     if args.delay is not None:
         if args.delay < 0:
-            parser.error("--delay : un nombre de secondes positif ou nul est attendu")
+            parser.error(t("cli.err.delay", lang))
         config["request_delay"] = args.delay
         config["unlinked_request_delay"] = max(
             args.delay, float(config.get("unlinked_request_delay") or 0))
@@ -318,14 +379,15 @@ def main(argv=None):
     if args.checks is not None:
         checks_list = [c.strip() for c in args.checks.split(",") if c.strip()]
         if not checks_list:
-            parser.error("--checks : aucun nom de check fourni (voir la commande list)")
+            parser.error(t("cli.err.no_checks", lang))
     try:
         engine = ScanEngine(target, config, checks_list)
     except UnknownCheckError as e:
-        parser.error(f"{e} (voir la commande list pour les noms disponibles)")
+        parser.error(t("cli.err.unknown_checks", lang, names=", ".join(e.names)))
 
-    # Lancement du scan
-    results = engine.run_all()
+    # Lancement du scan ; progression sur stderr (jamais sur stdout).
+    progress = None if args.quiet else ProgressPrinter(sys.stderr, lang)
+    results = engine.run_all(on_progress=progress)
 
     # Output : format explicite, sinon déduit de l'extension du fichier.
     fmt = resolve_format(args.format, args.output)
@@ -341,7 +403,7 @@ def main(argv=None):
     if args.output:
         with open(args.output, "w", encoding="utf-8") as f:
             f.write(output)
-        print(f"Rapport sauvegardé : {args.output}")
+        print(t("report.saved", lang, path=args.output))
     elif output is not None:
         print(output)
 

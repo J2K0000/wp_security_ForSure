@@ -30,9 +30,11 @@ def test_narrative_prefers_finding_impact():
 
 def test_narrative_without_finding_impact_uses_message():
     f = {"message": "wp2shell RCE pré-auth via batch"}
-    n = impact.narrative("rest_batch", f["message"], f)
+    n = impact.narrative("rest_batch", f["message"], f, lang="fr")
     assert n["classe"] == "controle"
     assert "code arbitraire" in n["data"].lower()
+    n_en = impact.narrative("rest_batch", f["message"], f)
+    assert "arbitrary code execution" in n_en["data"].lower()
 
 
 def test_backward_compatible_two_arg_calls():

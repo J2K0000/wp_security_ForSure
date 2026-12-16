@@ -84,7 +84,9 @@ def _catch_all():
 def _run(monkeypatch, names, authorized=False):
     for cls in (_Guesser, _Misclassified, _Executor, _Public):
         monkeypatch.setitem(CHECK_REGISTRY, cls.name, cls)
-    cfg = {"timeout": 5, "skip_reachability": True, "authorized": authorized}
+    # Formulations françaises vérifiées ci-dessous : rapport en français.
+    cfg = {"timeout": 5, "skip_reachability": True, "authorized": authorized,
+           "lang": "fr"}
     return ScanEngine(TARGET, cfg, checks_list=names).run_all()
 
 
@@ -100,8 +102,10 @@ def test_level_2_check_is_skipped_without_authorized(monkeypatch):
     results = _by_name(_run(monkeypatch, ["tier_public", "tier_guesser"]))
     assert st.get_status(results["tier_guesser"]) == st.STATUS_SKIPPED
     assert st.STATUS_LABELS[st.STATUS_SKIPPED] == SKIPPED_LABEL
-    assert SKIPPED_LABEL == ("Non réalisé : nécessite --authorized (recherche "
-                             "de chemins non liés)")
+    assert SKIPPED_LABEL == ("Not performed: requires --authorized (search for "
+                             "unlinked paths)")
+    assert st.status_label(st.STATUS_SKIPPED, "fr") == (
+        "Non réalisé : nécessite --authorized (recherche de chemins non liés)")
     assert not any("backup.sql" in c.request.url for c in responses.calls)
     assert st.get_status(results["tier_public"]) == st.STATUS_OK
 
@@ -160,10 +164,14 @@ def mixed_results(monkeypatch):
         return _run(monkeypatch, ["tier_public", "tier_guesser"])
 
 
+FR = {"lang": "fr"}
+SKIPPED_LABEL_FR = st.status_label(st.STATUS_SKIPPED, "fr")
+
+
 def test_terminal_report_shows_skipped_label(mixed_results):
-    raw = TerminalReporter(mixed_results, TARGET, {}).generate(stream=io.StringIO())
+    raw = TerminalReporter(mixed_results, TARGET, FR).generate(stream=io.StringIO())
     out = " ".join(raw.split())  # Rich replie les lignes longues
-    assert SKIPPED_LABEL in out
+    assert SKIPPED_LABEL_FR in out
     assert "[NON RÉALISÉ] Recherche de sauvegardes devinées" in out
     assert "1 checks OK" in out
     assert "Checks exécutés : 1" in out
@@ -171,20 +179,20 @@ def test_terminal_report_shows_skipped_label(mixed_results):
 
 
 def test_json_report_shows_skipped_status(mixed_results):
-    data = json.loads(JSONReporter(mixed_results, TARGET, {}).generate())
+    data = json.loads(JSONReporter(mixed_results, TARGET, FR).generate())
     entry = next(r for r in data["results"] if r["check_name"] == "tier_guesser")
     assert entry["status"] == "skipped"
-    assert entry["status_label"] == SKIPPED_LABEL
+    assert entry["status_label"] == SKIPPED_LABEL_FR
     assert entry["passed"] is None
     assert data["summary"]["skipped"] == 1
     assert data["summary"]["passed"] == 1
     assert data["summary"]["errors"] == 0
-    assert data["summary"]["audit_status"] == "complet"
+    assert data["summary"]["audit_status"] == "complete"
 
 
 def test_html_report_shows_skipped_label_outside_conformes(mixed_results):
-    out = HTMLReporter(mixed_results, TARGET, {}).generate()
-    assert SKIPPED_LABEL in out
+    out = HTMLReporter(mixed_results, TARGET, FR).generate()
+    assert SKIPPED_LABEL_FR in out
     start = out.index("<strong>Contrôles conformes</strong>")
     conformes = out[start:out.index("</ul>", start)]
     assert "Contrôle public" in conformes
@@ -196,7 +204,7 @@ def test_html_report_shows_skipped_label_outside_conformes(mixed_results):
 
 @pytest.mark.parametrize("authorized", [False, True])
 def test_reports_mention_access_level(mixed_results, authorized):
-    cfg = {"authorized": authorized}
+    cfg = {"authorized": authorized, "lang": "fr"}
     term = TerminalReporter(mixed_results, TARGET, cfg).generate(stream=io.StringIO())
     data = json.loads(JSONReporter(mixed_results, TARGET, cfg).generate())
     page = HTMLReporter(mixed_results, TARGET, cfg).generate()
@@ -210,13 +218,18 @@ def test_reports_mention_access_level(mixed_results, authorized):
     warning_shown = "AVERTISSEMENT" in term
     assert warning_shown is authorized
     assert ("Mode --authorized actif" in page) is authorized
-    assert (AUTHORIZED_WARNING[:30] in " ".join(term.split())) is authorized
+    warning_fr = "Mode --authorized actif : réservé à l'audit"
+    assert (warning_fr in " ".join(term.split())) is authorized
 
 
 def test_terminal_warning_comes_first_when_authorized(mixed_results):
-    term = TerminalReporter(mixed_results, TARGET, {"authorized": True}).generate(
-        stream=io.StringIO())
+    term = TerminalReporter(mixed_results, TARGET, {"authorized": True, "lang": "fr"}
+                            ).generate(stream=io.StringIO())
     assert term.index("AVERTISSEMENT") < term.index("RAPPORT D'AUDIT")
+    term_en = TerminalReporter(mixed_results, TARGET, {"authorized": True}
+                               ).generate(stream=io.StringIO())
+    assert term_en.index("WARNING") < term_en.index("AUDIT REPORT")
+    assert AUTHORIZED_WARNING[:30] in " ".join(term_en.split())
 
 
 # ── CLI ──────────────────────────────────────────────────────────────────
@@ -228,12 +241,16 @@ def test_cli_authorized_option_defaults_to_false():
     assert cli.load_config()["authorized"] is False
 
 
-def test_cli_authorized_help_is_french_and_explicit():
-    text = " ".join(cli.build_parser().format_help().split())
+def test_cli_authorized_help_is_explicit_in_both_languages():
+    text = " ".join(cli.build_parser("fr").format_help().split())
     assert "--authorized" in text
     assert "autorisation écrite du propriétaire" in text
     assert "recherche de chemins non liés (niveau 2" in text
     assert "reste en lecture seule" in text
+    text_en = " ".join(cli.build_parser().format_help().split())
+    assert "owner gave written permission" in text_en
+    assert "search for unlinked paths (level 2" in text_en
+    assert "stays read" in text_en  # argparse coupe « read-only » au tiret
 
 
 @pytest.mark.parametrize("argv, expected", [
@@ -241,7 +258,7 @@ def test_cli_authorized_help_is_french_and_explicit():
 def test_cli_passes_authorized_to_engine_and_reports(monkeypatch, capsys, argv, expected):
     seen = {}
 
-    def fake_run_all(self):
+    def fake_run_all(self, on_progress=None):
         seen["authorized"] = self.config.get("authorized")
         return [st.set_status(CheckResult("c", "Titre", "d", "INFO", True), st.STATUS_OK)]
 

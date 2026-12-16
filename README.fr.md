@@ -5,7 +5,7 @@ Il n'envoie que des requêtes de lecture ordinaires, celles d'un navigateur ou d
 et cartographie ce qu'un attaquant extérieur peut apprendre : versions et composants exposés,
 vulnérabilités connues, fichiers qui fuient, configuration risquée, scripts injectés.
 
-[English version](README.md) · Statut : alpha (0.1.0) · Licence : Apache-2.0
+[English version](README.md) · Statut : alpha (0.2.0) · Licence : Apache-2.0
 
 ## À qui il sert, ce qu'il n'est pas
 
@@ -64,6 +64,25 @@ python -m playwright install chromium
 
 Un paquet PyPI (`wp-security-forsure`) suivra.
 
+### Docker
+
+L'image installe l'outil avec Playwright et Chromium, et tourne sous un utilisateur sans privilège
+(uid 10001) :
+
+```bash
+docker build -t wp-security-forsure .
+docker run --rm --cap-drop ALL --security-opt no-new-privileges \
+  -v wpsf-cache:/home/audit/.cache/wp-security-forsure \
+  -v "$PWD/rapports:/reports" \
+  wp-security-forsure audit https://exemple.fr --lang fr --output /reports/rapport.html
+```
+
+Le volume nommé garde les caches CVE, EPSS, KEV et wordpress.org d'un lancement à l'autre ; le
+dossier `rapports` monté doit être accessible en écriture à l'uid 10001. `--render` demande le bac à
+sable de Chromium, qui demande les espaces de noms utilisateur : si le profil seccomp du conteneur les
+refuse, la passe de rendu est signalée comme non réalisée et le reste de l'audit se déroule. Elle ne
+tourne jamais sans bac à sable.
+
 ## Utilisation
 
 ```bash
@@ -74,11 +93,32 @@ wp-security-forsure audit https://exemple.fr --checks fingerprint,vulnerability_
 wp-security-forsure audit https://exemple.fr --authorized   # seulement avec l'autorisation écrite du propriétaire
 wp-security-forsure audit https://exemple.fr --render       # exécute aussi les pages dans un Chromium isolé
 wp-security-forsure audit https://exemple.fr --delay 3      # plus lent, pour un hébergement mutualisé fragile
+wp-security-forsure audit https://exemple.fr --lang fr      # interface et rapports en français
+wp-security-forsure audit https://exemple.fr --output audit.sarif   # SARIF 2.1.0
+wp-security-forsure audit https://exemple.fr --format json --quiet > audit.json
+wp-security-forsure diff avant.json apres.json              # ce qui a changé entre deux audits
 wp-security-forsure refresh-kev    # télécharge le catalogue CISA KEV (réseau, à la demande seulement)
 wp-security-forsure refresh-epss   # télécharge les scores EPSS (réseau, à la demande seulement)
 ```
 
-Rapports en texte terminal, en JSON ou en page HTML autonome, rédigés en français.
+Rapports en texte terminal, en JSON, en page HTML autonome ou en SARIF 2.1.0 (`--format`, ou
+l'extension de `--output` : `.json`, `.html`, `.sarif`). L'interface et les rapports sont en anglais
+par défaut ; `--lang fr` (ou `lang: fr` dans la configuration) les passe en français. Les messages des
+constats sont rédigés par chaque contrôle, la plupart en français.
+
+La progression s'affiche sur la sortie d'erreur (stderr), une ligne par contrôle avec les requêtes
+consommées et le temps écoulé : un rapport JSON ou SARIF envoyé sur la sortie standard reste propre.
+`--quiet` (`-q`) la masque.
+
+Quand des constats correspondent à ce que cherchent les bots de scan de masse, un bloc « Exposition aux
+bots opportunistes » ouvre les rapports HTML et terminal (`opportunistic_exposure` en JSON). Il les
+groupe par vecteur : failles connues exploitées en masse (CVE au catalogue CISA KEV, wp2shell, score
+EPSS d'au moins 10 %), fuite d'identifiants et de fichiers sensibles (`.env`, copies de `wp-config`,
+`debug.log`, dumps SQL, Adminer, phpMyAdmin), récolte de comptes (énumération des utilisateurs, surface
+de connexion et XML-RPC, noms de comptes à risque) et compromission déjà présente (ClickFix,
+EtherHiding, malware, cloaking, plugins nullés). Il n'envoie aucune requête et ne crée aucun constat :
+il réordonne ce que les contrôles ont trouvé.
+
 Chaque rapport se termine par ce que l'audit ne peut pas voir, des conseils de durcissement des comptes
 (double authentification sur chaque administrateur) et une procédure de réponse à incident, remontée en
 tête quand un constat indique une compromission. En JSON : `audit_limits`, `recommendations` et
@@ -91,6 +131,18 @@ tête quand un constat indique une compromission. En JSON : `audit_limits`, `rec
 | 1 | Au moins un constat critique confirmé (l'emporte sur 3) |
 | 2 | Erreur d'usage : argument invalide, check inconnu, configuration illisible |
 | 3 | Audit incomplet : cible injoignable, audit bloqué par le site, ou au moins un contrôle en erreur |
+
+`diff` compare deux rapports JSON du même site, sans aucune requête réseau : nouveaux constats,
+constats disparus et constats dont la sévérité ou la confiance a changé (`--format terminal|json`,
+`--output`, `--lang`). Un contrôle en erreur ou non réalisé dans l'un des rapports est écarté de la
+comparaison au lieu de compter ses constats comme disparus ou nouveaux. Code de sortie : `1` si un
+constat critique confirmé est apparu ou si un constat est devenu critique confirmé, `0` sinon, `2` en
+cas d'erreur d'usage ou de rapport illisible.
+
+La sortie SARIF comporte une règle par contrôle réalisé et un résultat par constat au-dessus d'INFO,
+avec des `partialFingerprints` qui restent les mêmes d'un audit à l'autre. Les emplacements sont les
+URL auditées, pas des fichiers d'un dépôt. Un audit incomplet met `executionSuccessful` à faux et liste
+les contrôles non réalisés : un SARIF vide ne passe jamais pour un site sans défaut.
 
 Chaque constat porte un niveau de confiance. `confirmed` signifie que la preuve est déterministe ;
 `potential` qu'elle est à vérifier à la main. L'outil ne transforme jamais une hypothèse en certitude.
@@ -111,10 +163,12 @@ regroupés selon ce qu'un attaquant y gagne :
   redirections JavaScript et superpositions de faux CAPTCHA sont notés. Sous un faux CAPTCHA plein écran
   ou des instructions au clavier, un élément dont le libellé évoque une vérification est cliqué une fois,
   pour révéler la commande que la page copie.
-- Prise de contrôle et intrusion : empreinte des composants et versions, CVE connues (relevées en critique
+- Prise de contrôle et intrusion : empreinte des composants et versions (l'accueil, plus les pages
+  internes déjà visitées par les profils de visite, sans requête supplémentaire), CVE connues (relevées en critique
   quand elles figurent au catalogue CISA des vulnérabilités activement exploitées), version du cœur marquée
-  insecure par wordpress.org ou en retard sur sa branche, plugins fermés sur wordpress.org ou sans mise à
-  jour depuis 2 ans (seuil propre à l'outil), outils de maintenance laissés en production (remise à zéro de
+  insecure par wordpress.org ou en retard sur sa branche, plugins et thèmes fermés sur wordpress.org ou sans
+  mise à jour depuis 2 ans (seuil propre à l'outil), thèmes absents du répertoire (premium, sur mesure,
+  enfants ou retirés, signalés pour vérification), outils de maintenance laissés en production (remise à zéro de
   base, gestionnaires de fichiers, consoles SQL), noms de comptes à risque (`admin`, `test`, le nom du
   site), exposition
   de l'API REST batch (wp2shell), routes REST de plugins qui acceptent une URL, plugins nullés, surface
@@ -162,6 +216,7 @@ En plus de la cible, un audit contacte :
 | `www.wpvulnerability.net` | Vulnérabilités connues de chaque composant détecté | Pour chaque composant absent du cache local ou en cache depuis plus de 7 jours |
 | `api.wordpress.org` | Statut des versions du cœur (`stable-check`, `version-check`) | À chaque audit, cache de 24 heures |
 | `api.wordpress.org` | Fiche du plugin : fermé, abandonné, copie nullée | Pour chaque plugin détecté, cache de 7 jours |
+| `api.wordpress.org` | Fiche du thème : fermé, abandonné, absent du répertoire | Pour chaque thème détecté, cache de 7 jours |
 | Hôtes référencés par la page d'accueil | Services tiers abandonnés (contrôle de prise de contrôle) | À chaque audit (DNS et `GET`, mêmes gardes) |
 | Hôtes de scripts tiers | Contenu d'au plus 10 scripts inconnus cités par les pages auditées (services très répandus et bibliothèques blockchain exclus) | À chaque audit |
 | Hôtes que les pages chargent (scripts, polices, iframes) | Ce que charge le navigateur d'un visiteur, dans Chromium, en `GET` seulement | Seulement avec `--render` (`render_third_party: false` les bloque) |
@@ -187,7 +242,7 @@ supprimez-les à la fin de la mission.
 - Vulnérabilités : [WPVulnerability](https://www.wpvulnerability.net/), interrogé à l'exécution.
 - Prédiction d'exploitation : [EPSS de FIRST](https://www.first.org/epss/), téléchargé à la demande.
 - Exploitation active : [catalogue KEV de la CISA](https://www.cisa.gov/known-exploited-vulnerabilities-catalog), téléchargé à la demande.
-- Statut du cœur et des plugins : l'[API publique de WordPress.org](https://api.wordpress.org/).
+- Statut du cœur, des plugins et des thèmes : l'[API publique de WordPress.org](https://api.wordpress.org/).
 - Signatures d'injection : indicateurs publiés par Microsoft Threat Intelligence, Google Threat
   Intelligence, Trend Micro et Rapid7, avec leurs sources citées dans
   `wp_security_forsure/signatures/injection_signatures.yaml`.
@@ -196,7 +251,7 @@ supprimez-les à la fin de la mission.
 
 - Un mode authentifié en lecture seule pour l'intégrité (sommes de contrôle, drop-ins, mu-plugins,
   administrateurs).
-- Sortie SARIF et `diff` entre deux rapports.
+- Messages des constats traduits en anglais (l'interface et la structure des rapports le sont déjà).
 - Un instantané WPVulnerability hors ligne, et des listes de plugins surveillés alimentées par les CVE.
 
 ## Contribuer

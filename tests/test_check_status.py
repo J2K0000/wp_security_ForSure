@@ -13,6 +13,8 @@ from wp_security_forsure.scanner.reporters.json_reporter import JSONReporter
 from wp_security_forsure.scanner.reporters.terminal_reporter import TerminalReporter
 
 TARGET = "https://cible.test"
+# Formulations françaises vérifiées : rapports en français.
+FR = {"lang": "fr"}
 
 
 class _Boom(BaseCheck):
@@ -92,7 +94,7 @@ def test_complete_audit_is_complete(monkeypatch):
 
 def test_html_error_is_not_conforme_and_verdict_is_incomplete(monkeypatch):
     results = _run(monkeypatch, ["status_fine", "status_boom"])
-    out = HTMLReporter(results, TARGET, {}).generate()
+    out = HTMLReporter(results, TARGET, FR).generate()
     assert "Contrôle non réalisé (erreur)" in out
     assert "Maîtrisé" not in out
     assert "audit incomplet" in out.lower()
@@ -109,7 +111,7 @@ def test_html_unreachable_target_is_incomplete_not_high_risk(monkeypatch):
     eng = ScanEngine("https://down.test", {"timeout": 2})
     monkeypatch.setattr(eng.session, "get", _down)
     results = eng.run_all()
-    out = HTMLReporter(results, "https://down.test", {}).generate()
+    out = HTMLReporter(results, "https://down.test", FR).generate()
     assert "Niveau de risque : Élevé" not in out
     assert "Maîtrisé" not in out
     assert "audit incomplet" in out.lower()
@@ -117,7 +119,7 @@ def test_html_unreachable_target_is_incomplete_not_high_risk(monkeypatch):
 
 def test_html_complete_audit_keeps_favourable_verdict(monkeypatch):
     results = _run(monkeypatch, ["status_fine"])
-    out = HTMLReporter(results, TARGET, {}).generate()
+    out = HTMLReporter(results, TARGET, FR).generate()
     assert "Niveau de risque : Maîtrisé" in out
     assert "Contrôle non réalisé (erreur)" not in out
 
@@ -127,20 +129,20 @@ def test_html_critical_with_error_still_says_incomplete(monkeypatch):
     crit = CheckResult("x", "Faille", "d", "INFO", True)
     crit.add_finding("Fichier exposé", severity="CRITICAL")
     st.set_status(crit, st.STATUS_OK)
-    out = HTMLReporter(results + [crit], TARGET, {}).generate()
+    out = HTMLReporter(results + [crit], TARGET, FR).generate()
     assert "Niveau de risque : Critique" in out
     assert "audit incomplet" in out.lower()
 
 
 def test_json_carries_status_and_incomplete_audit(monkeypatch):
     results = _run(monkeypatch, ["status_fine", "status_boom"])
-    data = json.loads(JSONReporter(results, TARGET, {}).generate())
+    data = json.loads(JSONReporter(results, TARGET, FR).generate())
     by_name = {r["check_name"]: r for r in data["results"]}
     assert by_name["status_boom"]["status"] == "error"
     assert by_name["status_boom"]["status_label"] == "Contrôle non réalisé (erreur)"
     assert by_name["status_fine"]["status"] == "ok"
     assert data["summary"]["errors"] == 1
-    assert data["summary"]["audit_status"] == "incomplet"
+    assert data["summary"]["audit_status"] == "incomplete"
     # l'erreur n'est comptée ni comme contrôle conforme, ni comme constat
     assert data["summary"]["passed"] == 1
     assert data["summary"]["findings"] == 0
@@ -148,14 +150,14 @@ def test_json_carries_status_and_incomplete_audit(monkeypatch):
 
 def test_json_complete_audit(monkeypatch):
     results = _run(monkeypatch, ["status_fine"])
-    data = json.loads(JSONReporter(results, TARGET, {}).generate())
-    assert data["summary"]["audit_status"] == "complet"
+    data = json.loads(JSONReporter(results, TARGET, FR).generate())
+    assert data["summary"]["audit_status"] == "complete"
     assert data["summary"]["errors"] == 0
 
 
 def test_terminal_shows_error_and_incomplete(monkeypatch, capsys):
     results = _run(monkeypatch, ["status_fine", "status_boom"])
-    TerminalReporter(results, TARGET, {}).generate()
+    TerminalReporter(results, TARGET, FR).generate()
     out = capsys.readouterr().out
     assert "Contrôle non réalisé (erreur)" in out
     assert "audit incomplet" in out.lower()
