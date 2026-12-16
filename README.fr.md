@@ -5,7 +5,7 @@ Il n'envoie que des requêtes de lecture ordinaires, celles d'un navigateur ou d
 et cartographie ce qu'un attaquant extérieur peut apprendre : versions et composants exposés,
 vulnérabilités connues, fichiers qui fuient, configuration risquée, scripts injectés.
 
-[English version](README.md) · Statut : alpha (0.2.0) · Licence : Apache-2.0
+[English version](README.md) · Statut : alpha (0.2.1) · Licence : Apache-2.0
 
 ## À qui il sert, ce qu'il n'est pas
 

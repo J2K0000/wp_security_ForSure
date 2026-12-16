@@ -5,7 +5,7 @@ It sends ordinary read requests, the kind a browser or a WordPress client sends,
 an outside attacker can learn: exposed versions and components, known vulnerabilities, leaked files,
 risky configuration, injected scripts.
 
-[Version française](README.fr.md) · Status: alpha (0.2.0) · License: Apache-2.0
+[Version française](README.fr.md) · Status: alpha (0.2.1) · License: Apache-2.0
 
 ## Who it is for, and what it is not
 
