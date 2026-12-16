@@ -87,8 +87,10 @@ tourne jamais sans bac à sable.
 
 ```bash
 wp-security-forsure list
+wp-security-forsure list --format json                       # catalogue structuré des contrôles (agents IA)
 wp-security-forsure audit https://exemple.fr
 wp-security-forsure audit https://exemple.fr --output rapport.html
+wp-security-forsure audit https://exemple.fr --format llm --quiet    # Markdown compact pour LLM / agents de code
 wp-security-forsure audit https://exemple.fr --checks fingerprint,vulnerability_scan --format json
 wp-security-forsure audit https://exemple.fr --authorized   # seulement avec l'autorisation écrite du propriétaire
 wp-security-forsure audit https://exemple.fr --render       # exécute aussi les pages dans un Chromium isolé
@@ -97,14 +99,12 @@ wp-security-forsure audit https://exemple.fr --lang fr      # interface et rappo
 wp-security-forsure audit https://exemple.fr --output audit.sarif   # SARIF 2.1.0
 wp-security-forsure audit https://exemple.fr --format json --quiet > audit.json
 wp-security-forsure diff avant.json apres.json              # ce qui a changé entre deux audits
+wp-security-forsure diff avant.json apres.json --format llm # diff en Markdown compact pour LLM
 wp-security-forsure refresh-kev    # télécharge le catalogue CISA KEV (réseau, à la demande seulement)
 wp-security-forsure refresh-epss   # télécharge les scores EPSS (réseau, à la demande seulement)
 ```
 
-Rapports en texte terminal, en JSON, en page HTML autonome ou en SARIF 2.1.0 (`--format`, ou
-l'extension de `--output` : `.json`, `.html`, `.sarif`). L'interface et les rapports sont en anglais
-par défaut ; `--lang fr` (ou `lang: fr` dans la configuration) les passe en français. Les messages des
-constats sont rédigés par chaque contrôle, la plupart en français.
+Rapports en texte terminal, en JSON, en page HTML autonome, en SARIF 2.1.0 ou en Markdown compact pour LLM (`--format`, ou l'extension de `--output` : `.json`, `.html`, `.sarif`, `.md` ; `--format llm` et `--format md` sont des alias de `markdown`). Pour les agents de code IA (Codex, Claude Code, Antigravity, Cursor), voir [AGENTS.md](AGENTS.md) et [llms.txt](llms.txt). L'interface et les rapports sont en anglais par défaut ; `--lang fr` (ou `lang: fr` dans la configuration) les passe en français. Les messages des constats sont rédigés par chaque contrôle, la plupart en français.
 
 La progression s'affiche sur la sortie d'erreur (stderr), une ligne par contrôle avec les requêtes
 consommées et le temps écoulé : un rapport JSON ou SARIF envoyé sur la sortie standard reste propre.

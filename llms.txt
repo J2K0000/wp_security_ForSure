@@ -1,0 +1,29 @@
+# wp_security_ForSure
+
+> Passive, read-only external security audit for WordPress sites (Apache-2.0, Python >= 3.10). Maps what opportunistic mass-scanning bots can observe (CVEs with CISA KEV & EPSS, abandoned plugins and themes, leaked backups/secrets, login and REST API exposure, ClickFix/EtherHiding client-side injections) without sending active attack payloads.
+
+## Quick Commands for AI Agents
+
+- List checks (JSON): `wp-security-forsure list --format json`
+- Passive audit (LLM Markdown): `wp-security-forsure audit https://example.com --format llm --quiet`
+- Passive audit (JSON for diffing): `wp-security-forsure audit https://example.com --format json -o audit.json --quiet`
+- Compare two audits (LLM Markdown): `wp-security-forsure diff old.json new.json --format llm`
+- GitHub Code Scanning output: `wp-security-forsure audit https://example.com --format sarif -o results.sarif --quiet`
+- Refresh CISA KEV / EPSS snapshots: `wp-security-forsure refresh-kev` and `wp-security-forsure refresh-epss`
+- French interface and report: append `--lang fr`
+
+## Exit Codes
+
+- `0`: Complete audit, no confirmed CRITICAL finding.
+- `1`: At least one confirmed CRITICAL finding (or confirmed CRITICAL regression in `diff`).
+- `2`: Usage error (invalid flag, unknown check, unreadable file).
+- `3`: Incomplete audit (unreachable target, blocked by host/WAF, or check error). Never treat exit code 3 as a clean site.
+
+## Key Documentation
+
+- [AGENTS.md](AGENTS.md): Operating guide, CLI recipes, exit-code handling, and anti-hallucination rules for AI coding agents (Codex, Claude Code, Antigravity, Cursor).
+- [README.md](README.md): Full English documentation, guarantees, installation, and Docker usage.
+- [README.fr.md](README.fr.md): Full French documentation.
+- [docs/COVERAGE.md](docs/COVERAGE.md): 50 WordPress and PHP vulnerability classes (tested, partial, server-only, active-only).
+- [docs/RESPONSIBLE_USE.md](docs/RESPONSIBLE_USE.md): Legal boundaries, `--authorized` rules, and `--render` sandbox guidance.
+- [CHANGELOG.md](CHANGELOG.md): Release notes and breaking changes.

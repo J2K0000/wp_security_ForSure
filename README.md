@@ -83,8 +83,10 @@ performed and the rest of the audit runs. It never runs without the sandbox.
 
 ```bash
 wp-security-forsure list
+wp-security-forsure list --format json                       # machine-readable check catalog (AI agents)
 wp-security-forsure audit https://example.com
 wp-security-forsure audit https://example.com --output report.html
+wp-security-forsure audit https://example.com --format llm --quiet   # compact Markdown for LLMs / coding agents
 wp-security-forsure audit https://example.com --checks fingerprint,vulnerability_scan --format json
 wp-security-forsure audit https://example.com --authorized   # only with the owner's written permission
 wp-security-forsure audit https://example.com --render       # also run pages in a sandboxed Chromium
@@ -93,14 +95,12 @@ wp-security-forsure audit https://example.com --lang fr      # interface and rep
 wp-security-forsure audit https://example.com --output audit.sarif   # SARIF 2.1.0
 wp-security-forsure audit https://example.com --format json --quiet > audit.json
 wp-security-forsure diff before.json after.json              # what changed between two audits
+wp-security-forsure diff before.json after.json --format llm # diff in compact Markdown for LLMs
 wp-security-forsure refresh-kev    # download the CISA KEV catalogue (network, on request only)
 wp-security-forsure refresh-epss   # download EPSS scores (network, on request only)
 ```
 
-Reports come as terminal text, JSON, a standalone HTML page or SARIF 2.1.0 (`--format`, or the
-extension of `--output`: `.json`, `.html`, `.sarif`). The interface and the reports are in English by
-default; `--lang fr` (or `lang: fr` in the configuration) switches them to French. Finding messages
-are written by each check and most of them are still in French.
+Reports come as terminal text, JSON, a standalone HTML page, SARIF 2.1.0, or compact LLM-friendly Markdown (`--format`, or the extension of `--output`: `.json`, `.html`, `.sarif`, `.md`; `--format llm` and `--format md` are aliases of `markdown`). For AI coding agents (Codex, Claude Code, Antigravity, Cursor), see [AGENTS.md](AGENTS.md) and [llms.txt](llms.txt). The interface and the reports are in English by default; `--lang fr` (or `lang: fr` in the configuration) switches them to French. Finding messages are written by each check and most of them are still in French.
 
 Progress goes to the error output (stderr), one line per check with the requests used and the time
 elapsed, so a JSON or SARIF report sent to the standard output stays clean. `--quiet` (`-q`) hides it.

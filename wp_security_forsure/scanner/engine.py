@@ -85,15 +85,20 @@ def check_priority(name: str, check_class=None) -> Optional[int]:
 
 
 def check_catalog(lang: Optional[str] = None) -> List[dict]:
-    """Catalogue des checks du registre (nom, titre, description, priorité),
-    trié par priorité puis par nom. Source unique de la commande ``list``.
+    """Catalogue des checks du registre (nom, titre, description, priorité,
+    niveau d'accès, opt-in, dépendances), trié par priorité puis par nom.
+    Source unique de la commande ``list``.
     Titres et descriptions dans la langue ``lang`` (anglais par défaut)."""
     catalog = [
         {"name": name,
          "title": check_title(name, getattr(cls, "title", "") or name, lang),
          "description": check_description(
              name, getattr(cls, "description", "") or "", lang),
-         "priority": check_priority(name, cls)}
+         "priority": check_priority(name, cls),
+         "access_tier": getattr(cls, "access_tier", TIER_HOME),
+         "requires_authorized": getattr(cls, "access_tier", TIER_HOME) >= TIER_UNLINKED,
+         "opt_in": getattr(cls, "opt_in", "") or None,
+         "depends_on": list(getattr(cls, "depends_on", []) or [])}
         for name, cls in CHECK_REGISTRY.items()
     ]
     return sorted(catalog, key=lambda c: (c["priority"] or 99, c["name"]))

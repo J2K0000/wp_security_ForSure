@@ -7,8 +7,8 @@ from ..redact import redact_obj, redact_text
 from ...i18n import (CHECK_TEXTS, check_description, check_title,
                      lang_from_config)
 
-# Formats de rapport acceptés par --format.
-FORMATS = ("terminal", "json", "html", "sarif")
+# Formats de rapport acceptés par --format (md et llm sont des alias de markdown).
+FORMATS = ("terminal", "json", "html", "sarif", "markdown", "md", "llm")
 
 
 def get_reporter(format_name: str, results: List[CheckResult],
@@ -23,6 +23,9 @@ def get_reporter(format_name: str, results: List[CheckResult],
     elif format_name == "sarif":
         from .sarif_reporter import SARIFReporter
         return SARIFReporter(results, target, config)
+    elif format_name in ("markdown", "md", "llm"):
+        from .markdown_reporter import MarkdownReporter
+        return MarkdownReporter(results, target, config)
     else:
         from .terminal_reporter import TerminalReporter
         return TerminalReporter(results, target, config)

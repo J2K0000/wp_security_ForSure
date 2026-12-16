@@ -251,3 +251,59 @@ def render_text(diff: dict, lang: Optional[str] = None) -> str:
 def render_json(diff: dict) -> str:
     from .scanner.redact import redact_obj
     return json.dumps(redact_obj(diff), indent=2, ensure_ascii=False)
+
+
+def render_markdown(diff: dict, lang: Optional[str] = None) -> str:
+    """Compact Markdown rendering of a diff, optimized for LLMs."""
+    from .scanner.redact import redact_text
+    s = diff["summary"]
+    lines = [
+        "---",
+        f"added: {s['added']}",
+        f"resolved: {s['resolved']}",
+        f"changed: {s['changed']}",
+        f"unchanged: {s['unchanged']}",
+        f"critical_regressions: {s['critical_regressions']}",
+        f"regression: {'true' if s['regression'] else 'false'}",
+        f"exit_code: {exit_code(diff)}",
+        "---",
+        "",
+        f"# {t('diff.title', lang)}",
+        f"- **{t('diff.old', lang)}** {_scan_line(diff['old'])}",
+        f"- **{t('diff.new', lang)}** {_scan_line(diff['new'])}",
+        "",
+    ]
+
+    def _entry(e: dict) -> str:
+        conf = "CONFIRMED" if e.get("confidence", "confirmed") == "confirmed" else "POTENTIAL"
+        url_part = f" ({e['url']})" if e.get("url") else ""
+        return f"- **[{e['severity']} / {conf}]** `{e['check']}`: {e['message']}{url_part}"
+
+    if not (diff["added"] or diff["resolved"] or diff["changed"]):
+        lines.append(t("diff.none", lang))
+        lines.append("")
+    if diff["added"]:
+        lines.append(f"## {t('diff.added', lang, count=s['added'])}")
+        lines += [_entry(e) for e in diff["added"]]
+        lines.append("")
+    if diff["resolved"]:
+        lines.append(f"## {t('diff.resolved', lang, count=s['resolved'])}")
+        lines += [_entry(e) for e in diff["resolved"]]
+        lines.append("")
+    if diff["changed"]:
+        lines.append(f"## {t('diff.changed', lang, count=s['changed'])}")
+        for c in diff["changed"]:
+            arrow = (f"{c['old']['severity']}/{c['old']['confidence']} -> "
+                     f"{c['new']['severity']}/{c['new']['confidence']}")
+            flag = " [WORSENED]" if c["worsened"] else ""
+            lines.append(f"- **[{arrow}]**{flag} `{c['check']}`: {c['message']}")
+        lines.append("")
+    if diff.get("not_comparable"):
+        heading = "Contrôles non comparables" if lang == "fr" else "Not Comparable Checks"
+        lines.append(f"## {heading}")
+        lines.append("- " + ", ".join(f"`{n}`" for n in diff["not_comparable"]))
+        lines.append("")
+    lines.append(t("diff.unchanged", lang, count=s["unchanged"]))
+    lines.append("**" + (t("diff.regression", lang, count=s["critical_regressions"])
+                         if s["regression"] else t("diff.no_regression", lang)) + "**")
+    return redact_text("\n".join(lines) + "\n")

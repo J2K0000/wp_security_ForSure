@@ -35,7 +35,7 @@ LABEL org.opencontainers.image.title="wp_security_ForSure" \
       org.opencontainers.image.description="Passive, read-only external security audit for WordPress sites" \
       org.opencontainers.image.source="https://github.com/J2K0000/wp_security_ForSure" \
       org.opencontainers.image.licenses="Apache-2.0" \
-      org.opencontainers.image.version="0.2.0"
+      org.opencontainers.image.version="0.2.1"
 
 ENV PATH="/opt/venv/bin:${PATH}" \
     PYTHONDONTWRITEBYTECODE=1 \

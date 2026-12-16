@@ -2,6 +2,24 @@
 
 All notable changes to wp_security_ForSure. Dates are UTC.
 
+## 0.2.1, 2026-12-16
+
+LLM-friendly reading and usage for AI coding agents (Codex, Claude Code, Antigravity, Cursor).
+
+### Added
+
+- **LLM-friendly Markdown output (`--format markdown`, aliases `md` and `llm`, `.md` extension).**
+  Token-efficient report with YAML frontmatter (target, status, exit code, severity/confidence
+  counters), Opportunistic Bot Exposure, actionable findings sorted by severity with
+  `[CONFIRMED]`/`[POTENTIAL]` tags, explicit list of skipped and failed checks, compact limits, and
+  full secret redaction.
+- **Agent discovery contracts.** Added `AGENTS.md` and `llms.txt` at the repository root with
+  passive-only guardrails, CLI recipes (`--format llm --quiet`), exit-code handling (`0`/`1`/`2`/`3`),
+  and anti-hallucination rules for reading reports.
+- **Structured check catalog.** `wp-security-forsure list --format json` (and `--format llm`) now
+  outputs each check's `priority`, `access_tier`, `requires_authorized`, `opt_in`, and `depends_on`.
+- **LLM Markdown diff.** `wp-security-forsure diff old.json new.json --format llm` (or `.md`).
+
 ## 0.2.0, 2026-12-16
 
 The audit stays 100% read-only: `GET`, `HEAD` and `OPTIONS` only, no attack payload, the same SSRF

@@ -50,7 +50,8 @@ RENDER_HELP = t("cli.help.render")
 AUTHORIZED_HELP = t("cli.help.authorized")
 
 _FORMAT_BY_EXTENSION = {".html": "html", ".htm": "html", ".json": "json",
-                        ".sarif": "sarif"}
+                        ".sarif": "sarif", ".md": "markdown",
+                        ".markdown": "markdown"}
 
 ACTIONS = ["audit", "list", "vulncache", "refresh-epss", "refresh-kev", "diff"]
 
@@ -63,10 +64,24 @@ def load_config():
     return {}
 
 
-def list_checks(lang=None):
+def list_checks(lang=None, fmt="terminal"):
     """Liste générée depuis le registre du moteur (nom, titre, description,
-    priorité) : tout check découvert y figure, sans liste à maintenir."""
+    priorité, niveau d'accès, opt-in, dépendances) : tout check découvert y
+    figure, sans liste à maintenir."""
     catalog = check_catalog(lang)
+    if fmt == "json":
+        import json
+        print(json.dumps({"count": len(catalog), "checks": catalog},
+                         indent=2, ensure_ascii=False))
+        return EXIT_OK
+    if fmt in ("markdown", "md", "llm"):
+        print(f"# {t('cli.list.heading', lang, count=len(catalog))}\n")
+        print("| Check | Priority | Tier | Opt-in | Title |")
+        print("|---|---|---|---|---|")
+        for check in catalog:
+            opt = check.get("opt_in") or ("authorized" if check.get("requires_authorized") else "")
+            print(f"| `{check['name']}` | {check['priority']} | {check['access_tier']} | {opt} | {check['title']} |")
+        return EXIT_OK
     print(t("cli.list.heading", lang, count=len(catalog)))
     current = object()
     for check in catalog:
@@ -270,12 +285,16 @@ def build_parser(lang=None) -> argparse.ArgumentParser:
 
 def run_diff(args, parser, lang) -> int:
     """Action diff : compare deux rapports JSON (aucune requête réseau)."""
-    from .diff import DiffError, compare, exit_code, load_report, render_json, render_text
+    from .diff import (DiffError, compare, exit_code, load_report, render_json,
+                       render_markdown, render_text)
     if not args.target or not args.target2:
         parser.error(t("diff.err_args", lang))
-    fmt = args.format or ("json" if args.output and
-                          Path(args.output).suffix.lower() == ".json" else "terminal")
-    if fmt not in ("terminal", "json"):
+    fmt = args.format
+    if not fmt and args.output:
+        ext = Path(args.output).suffix.lower()
+        fmt = _FORMAT_BY_EXTENSION.get(ext, "terminal")
+    fmt = fmt or "terminal"
+    if fmt not in ("terminal", "json", "markdown", "md", "llm"):
         parser.error(t("diff.err_format", lang))
     try:
         old = load_report(args.target, lang)
@@ -284,7 +303,12 @@ def run_diff(args, parser, lang) -> int:
         print(f"{parser.prog}: error: {exc}", file=sys.stderr)
         return EXIT_USAGE
     result = compare(old, new)
-    output = render_json(result) if fmt == "json" else render_text(result, lang)
+    if fmt == "json":
+        output = render_json(result)
+    elif fmt in ("markdown", "md", "llm"):
+        output = render_markdown(result, lang)
+    else:
+        output = render_text(result, lang)
     if args.output:
         with open(args.output, "w", encoding="utf-8") as fh:
             fh.write(output)
@@ -302,7 +326,7 @@ def main(argv=None):
         lang = args.lang
 
     if args.action == "list":
-        return list_checks(lang)
+        return list_checks(lang, fmt=args.format or "terminal")
 
     if args.action == "diff":
         return run_diff(args, parser, lang)
